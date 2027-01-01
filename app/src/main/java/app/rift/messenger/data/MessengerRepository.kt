@@ -1,51 +1,168 @@
 package app.rift.messenger.data
 
 import app.rift.messenger.security.TokenVault
+import com.google.gson.Gson
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
 
 class MessengerRepository(
     private val api: MessengerApi,
     private val tokenVault: TokenVault
 ) {
-    suspend fun signInWithMinecraftCredential(
+    private val gson = Gson()
+
+    suspend fun createMessengerSession(
         minecraftAccessToken: String,
         skinUrl: String? = null
     ): Result<SessionResponse> = runCatching {
-        require(minecraftAccessToken.isNotBlank()) { "Не найден токен Minecraft-аккаунта" }
-        val response = api.createSession(SessionRequest("msa", minecraftAccessToken, skinUrl))
-        check(response.isSuccessful) { "MC-Messenger отклонил вход: HTTP ${response.code()}" }
-        val session = requireNotNull(response.body()) { "Пустой ответ сессии MC-Messenger" }
-        require(session.token.isNotBlank()) { "Сервер не вернул токен сессии" }
-        tokenVault.saveToken(session.token)
-        session
+        require(minecraftAccessToken.isNotBlank()) { "Пустой токен Minecraft Services" }
+        tokenVault.clear()
+        val response = api.createSession(
+            SessionRequest(provider = "msa", accessToken = minecraftAccessToken, skinUrl = skinUrl)
+        )
+        check(response.isSuccessful) { "MC-Messenger отклонил авторизацию: HTTP " + response.code() }
+        val root = response.body()?.asJsonObjectOrNull()
+            ?: error("Сервер вернул пустой ответ авторизации")
+        val token = root.get("token")?.asString.orEmpty()
+        require(token.isNotBlank()) { "Сервер MC-Messenger не вернул токен сессии" }
+        val userJson = root.get("user") ?: error("В ответе нет профиля пользователя")
+        val user = gson.fromJson(userJson, MessengerUser::class.java)
+        tokenVault.saveToken(token)
+        SessionResponse(token, user)
     }
 
-    suspend fun conversations(): Result<List<Conversation>> = runCatching {
-        val response = api.getConversations()
-        check(response.isSuccessful) { "Не удалось загрузить чаты: HTTP ${response.code()}" }
-        response.body()?.conversations.orEmpty()
+    suspend fun loadMe(): Result<MessengerUser> = apiCall {
+        val root = requireJsonObject(api.getMe())
+        val userJson = root.get("user") ?: root
+        gson.fromJson(userJson, MessengerUser::class.java)
     }
 
-    suspend fun messages(
+    suspend fun loadConversations(): Result<List<Conversation>> = apiCall {
+        val body = requireJson(api.getConversations())
+        val array = body.arrayAt("conversations") ?: body.asJsonArrayOrNull()
+            ?: error("Ответ списка переписок имеет неизвестный формат")
+        array.mapNotNull { runCatching { gson.fromJson(it, Conversation::class.java) }.getOrNull() }
+    }
+
+    suspend fun openDm(userId: String): Result<Conversation> = apiCall {
+        val root = requireJsonObject(api.openDirectMessage(mapOf("userId" to userId)))
+        val data = root.get("conversation") ?: root
+        gson.fromJson(data, Conversation::class.java)
+    }
+
+    suspend fun loadMessages(
         conversationId: String,
         channelId: String? = null,
         before: Long? = null
-    ): Result<List<MessengerMessage>> = runCatching {
-        val response = api.getMessages(conversationId, before = before, channelId = channelId)
-        check(response.isSuccessful) { "Не удалось загрузить сообщения: HTTP ${response.code()}" }
-        response.body()?.messages.orEmpty()
+    ): Result<List<MessengerMessage>> = apiCall {
+        val body = requireJson(api.getMessages(conversationId, before = before, channelId = channelId))
+        val array = body.arrayAt("messages") ?: body.asJsonArrayOrNull()
+            ?: error("Ответ истории сообщений имеет неизвестный формат")
+        array.mapNotNull { runCatching { gson.fromJson(it, MessengerMessage::class.java) }.getOrNull() }
     }
 
     suspend fun send(
         conversationId: String,
         text: String,
         channelId: String? = null,
-        replyToId: String? = null
-    ): Result<Map<String, Any>> = runCatching {
-        require(text.isNotBlank()) { "Сообщение не может быть пустым" }
-        val response = api.sendMessage(conversationId, SendMessageRequest(text, channelId, replyToId))
-        check(response.isSuccessful) { "Не удалось отправить сообщение: HTTP ${response.code()}" }
-        response.body().orEmpty()
+        replyToId: String? = null,
+        attachment: AttachmentUpload? = null
+    ): Result<MessengerMessage?> = apiCall {
+        require(text.isNotBlank() || attachment != null) { "Нельзя отправить пустое сообщение" }
+        val response = requireJsonObject(
+            api.sendMessage(
+                conversationId,
+                SendMessageRequest(text, channelId, replyToId, attachment)
+            )
+        )
+        val node = response.get("message") ?: response
+        if (node.isJsonObject && node.asJsonObject.has("id")) {
+            gson.fromJson(node, MessengerMessage::class.java)
+        } else null
+    }
+
+    suspend fun edit(
+        conversationId: String,
+        messageId: String,
+        newText: String
+    ): Result<Unit> = apiCall {
+        require(newText.isNotBlank()) { "Сообщение не может быть пустым" }
+        requireJson(api.editMessage(conversationId, messageId, mapOf("body" to newText)))
+        Unit
+    }
+
+    suspend fun deleteForEveryone(conversationId: String, messageId: String): Result<Unit> = apiCall {
+        requireJson(api.deleteMessage(conversationId, messageId))
+        Unit
+    }
+
+    suspend fun react(conversationId: String, messageId: String, emoji: String): Result<Unit> = apiCall {
+        requireJson(api.reactToMessage(conversationId, messageId, mapOf("emoji" to emoji)))
+        Unit
+    }
+
+    suspend fun pin(conversationId: String, messageId: String, pinned: Boolean): Result<Unit> = apiCall {
+        requireJson(api.pinMessage(conversationId, messageId, mapOf("pinned" to pinned)))
+        Unit
+    }
+
+    suspend fun loadFriends(): Result<FriendList> = apiCall {
+        val root = requireJsonObject(api.getFriends())
+        fun parse(name: String): List<MessengerUser> =
+            root.get(name)?.asJsonArrayOrNull()?.mapNotNull {
+                runCatching { gson.fromJson(it, MessengerUser::class.java) }.getOrNull()
+            }.orEmpty()
+        FriendList(parse("friends"), parse("incoming"), parse("outgoing"))
+    }
+
+    suspend fun loadProfile(userId: String): Result<MessengerUser> = apiCall {
+        val root = requireJsonObject(api.getUserProfile(userId))
+        val user = root.get("user") ?: root
+        gson.fromJson(user, MessengerUser::class.java)
+    }
+
+    suspend fun loadServerDetails(conversationId: String): Result<ServerDetails> = apiCall {
+        val conversationRoot = requireJsonObject(api.getConversation(conversationId))
+        val rawConversation = conversationRoot.get("conversation") ?: conversationRoot
+        val conversation = gson.fromJson(rawConversation, Conversation::class.java)
+        val channelsRoot = requireJsonObject(api.getChannels(conversationId))
+        val rawChannels = channelsRoot.get("channels")?.asJsonArrayOrNull() ?: JsonArray()
+        val rawCategories = channelsRoot.get("categories")?.asJsonArrayOrNull() ?: JsonArray()
+        val channels = rawChannels.mapNotNull {
+            runCatching { gson.fromJson(it, Channel::class.java) }.getOrNull()
+        }
+        val categories = rawCategories.mapNotNull {
+            runCatching { gson.fromJson(it, ChannelCategory::class.java) }.getOrNull()
+        }
+        ServerDetails(conversation, ServerChannels(channels, categories))
     }
 
     fun signOut() = tokenVault.clear()
+
+    private suspend fun <T> apiCall(block: suspend () -> T): Result<T> = runCatching { block() }
+
+    private fun requireJson(response: retrofit2.Response<JsonElement>): JsonElement {
+        check(response.isSuccessful) {
+            if (response.code() == 401) {
+                tokenVault.clear()
+                "Сессия MC-Messenger истекла. Войдите снова."
+            } else "Ошибка MC-Messenger: HTTP " + response.code()
+        }
+        return response.body() ?: error("Пустой ответ MC-Messenger")
+    }
+
+    private fun requireJsonObject(response: retrofit2.Response<JsonElement>): JsonObject {
+        return requireJson(response).asJsonObjectOrNull()
+            ?: error("Ответ MC-Messenger имеет неизвестный формат")
+    }
 }
+
+private fun JsonElement.asJsonObjectOrNull(): JsonObject? =
+    if (isJsonObject) asJsonObject else null
+
+private fun JsonElement.asJsonArrayOrNull(): JsonArray? =
+    if (isJsonArray) asJsonArray else null
+
+private fun JsonElement.arrayAt(key: String): JsonArray? =
+    asJsonObjectOrNull()?.get(key)?.asJsonArrayOrNull()
