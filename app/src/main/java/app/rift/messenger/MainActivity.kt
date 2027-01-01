@@ -101,6 +101,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.rift.messenger.auth.MicrosoftSignInManager
 import app.rift.messenger.data.Conversation
 import app.rift.messenger.data.MessengerMessage
+import app.rift.messenger.data.MessengerVoiceUiState
 import app.rift.messenger.data.MessengerUser
 import app.rift.messenger.data.MessengerSticker
 import app.rift.messenger.data.Channel
@@ -224,6 +225,33 @@ private fun RiftApp(
             containerColor = RiftPanel
         )
     }
+
+    if (state.voice.phase == "incoming") {
+        AlertDialog(
+            onDismissRequest = viewModel::declineIncomingCall,
+            title = { Text("Входящий звонок", color = RiftText) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text(state.voice.peerName.ifBlank { "Игрок MC-Messenger" }, color = RiftText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text("Пытается связаться с вами по голосовой связи.", color = RiftMuted, fontSize = 12.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = viewModel::answerIncomingCall) {
+                    RiftSvgIcon(R.raw.upstream_call, null, 16.dp)
+                    Spacer(Modifier.width(5.dp))
+                    Text("Ответить", color = RiftOnline)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::declineIncomingCall) {
+                    Text("Отклонить", color = RiftRed)
+                }
+            },
+            containerColor = RiftPanel
+        )
+    }
+
 }
 
 @Composable
@@ -990,7 +1018,6 @@ private fun ChatScreen(
     var stickerCatalogExpanded by remember { mutableStateOf(false) }
     var linkDialog by remember { mutableStateOf(false) }
     var linkValue by remember(conversation.id) { mutableStateOf("") }
-    var callInfo by remember { mutableStateOf(false) }
     var showChannels by remember { mutableStateOf(false) }
     var showMembers by remember { mutableStateOf(false) }
     var inviteValue by remember { mutableStateOf<String?>(null) }
@@ -1010,6 +1037,21 @@ private fun ChatScreen(
     ) { granted ->
         if (granted) viewModel.startVoiceRecording()
         else viewModel.showError("Для записи голосового сообщения нужен доступ к микрофону.")
+    }
+    val callPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) viewModel.startDirectCall()
+        else viewModel.showError("Для звонка нужен доступ к микрофону.")
+    }
+    var pendingVoiceChannelId by remember { mutableStateOf<String?>(null) }
+    val voicePermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val channelId = pendingVoiceChannelId
+        pendingVoiceChannelId = null
+        if (granted && channelId != null) viewModel.joinVoiceChannel(channelId)
+        else if (!granted) viewModel.showError("Для голосовой комнаты нужен доступ к микрофону.")
     }
 
     Column(Modifier.fillMaxSize().background(RiftBg)) {
@@ -1053,11 +1095,20 @@ private fun ChatScreen(
                 IconButton(onClick = { showMembers = true }) {
                     RiftSvgIcon(R.raw.upstream_show_users, "Участники", 18.dp)
                 }
-            } else {
-                IconButton(onClick = { callInfo = true }) {
-                    RiftSvgIcon(R.raw.upstream_call, "Звонок", 18.dp)
+            } else if (conversation.peer?.id != null) {
+                IconButton(onClick = { callPermission.launch(Manifest.permission.RECORD_AUDIO) }) {
+                    RiftSvgIcon(R.raw.upstream_call, "Позвонить", 18.dp)
                 }
             }
+        }
+
+        if (state.voice.conversationId == conversation.id && state.voice.phase != "idle") {
+            RiftVoiceControlsPanel(
+                state = state.voice,
+                onMute = viewModel::toggleVoiceMute,
+                onSpeaker = viewModel::toggleVoiceSpeaker,
+                onHangup = viewModel::hangupVoiceCall
+            )
         }
 
         val visibleMessages = state.messages.filterNot { state.hiddenMessages.contains(it.id) }
@@ -1293,6 +1344,30 @@ private fun ChatScreen(
         }
     }
 
+    if (showChannels) {
+        ChannelPickerDialog(
+            channels = state.serverDetails?.channels?.channels.orEmpty(),
+            selectedChannelId = state.selectedChannelId,
+            onSelect = {
+                viewModel.selectChannel(it)
+                showChannels = false
+            },
+            onJoinVoice = {
+                pendingVoiceChannelId = it
+                voicePermission.launch(Manifest.permission.RECORD_AUDIO)
+                showChannels = false
+            },
+            onDismiss = { showChannels = false }
+        )
+    }
+
+    if (showMembers) {
+        MemberListDialog(
+            members = state.serverDetails?.conversation?.members.orEmpty(),
+            onDismiss = { showMembers = false }
+        )
+    }
+
     if (inviteValue != null) {
         AlertDialog(
             onDismissRequest = { inviteValue = null },
@@ -1407,15 +1482,6 @@ private fun ChatScreen(
         )
     }
 
-    if (callInfo) {
-        AlertDialog(
-            onDismissRequest = { callInfo = false },
-            title = { Text("Голосовая связь", color = RiftText) },
-            text = { Text("Мобильный экран и API-подключение подготовлены. Перенос WebRTC-звонков и голосовых комнат будет отдельным этапом; сейчас вызов не отправляется.", color = RiftMuted) },
-            confirmButton = { TextButton(onClick = { callInfo = false }) { Text("Понятно", color = RiftRed) } },
-            containerColor = RiftPanel
-        )
-    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1800,6 +1866,7 @@ private fun ChannelPickerDialog(
     channels: List<Channel>,
     selectedChannelId: String?,
     onSelect: (String) -> Unit,
+    onJoinVoice: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val textChannels = channels.filter { it.kind == "text" }.sortedBy { it.position }
@@ -1829,15 +1896,21 @@ private fun ChannelPickerDialog(
                     Spacer(Modifier.height(5.dp))
                     Text("ГОЛОСОВЫЕ КОМНАТЫ", color = RiftMuted, fontSize = 9.sp, letterSpacing = 1.sp)
                     voiceChannels.forEach { channel ->
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Surface(
+                            color = RiftPanel,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().clickable { onJoinVoice(channel.id) }
                         ) {
-                            RiftSvgIcon(R.raw.upstream_voice_channel, null, 16.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text(channel.name, color = RiftMuted, fontSize = 12.sp)
-                            Spacer(Modifier.weight(1f))
-                            Text("Голосовой модуль позже", color = RiftMuted, fontSize = 9.sp)
+                            Row(
+                                Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RiftSvgIcon(R.raw.upstream_voice_channel, null, 16.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Text(channel.name, color = RiftText, fontSize = 12.sp)
+                                Spacer(Modifier.weight(1f))
+                                Text("Подключиться", color = RiftRed, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
@@ -1924,6 +1997,65 @@ private fun RiftSvgIcon(resource: Int, description: String?, size: androidx.comp
         modifier = Modifier.size(size),
         contentScale = ContentScale.Fit
     )
+}
+
+@Composable
+private fun RiftVoiceControlsPanel(
+    state: MessengerVoiceUiState,
+    onMute: () -> Unit,
+    onSpeaker: () -> Unit,
+    onHangup: () -> Unit
+) {
+    val status = when (state.phase) {
+        "outgoing" -> "Вызов " + state.peerName.ifBlank { "пользователя" } + "…"
+        "connecting" -> "Устанавливаем голосовое соединение…"
+        "active" -> "Разговор · " + state.peerName.ifBlank { "голосовой вызов" }
+        "voice" -> "Голосовая комната · " + (state.connectedPeers + 1).toString() + " в сети"
+        else -> "Голосовая связь"
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        color = Color(0xFF1B2524),
+        shape = RoundedCornerShape(15.dp),
+        border = BorderStroke(1.dp, Color(0xFF34534A))
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(RiftOnline))
+                Spacer(Modifier.width(8.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(status, color = RiftText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (state.phase == "voice") {
+                            state.participants.joinToString { it.username.ifBlank { it.userId.take(8) } }
+                                .ifBlank { "Вы подключены к голосовой комнате" }
+                        } else {
+                            if (state.connectedPeers > 0) "Соединение установлено" else "Ожидаем соединение…"
+                        },
+                        color = RiftMuted,
+                        fontSize = 10.sp,
+                        maxLines = 2
+                    )
+                }
+                IconButton(onClick = onMute) {
+                    RiftSvgIcon(
+                        R.raw.upstream_composer_microphone,
+                        if (state.muted) "Включить микрофон" else "Выключить микрофон",
+                        18.dp
+                    )
+                }
+                IconButton(onClick = onSpeaker) {
+                    RiftSvgIcon(R.raw.upstream_call, "Переключить динамик", 18.dp)
+                }
+                IconButton(onClick = onHangup) {
+                    Icon(Icons.Default.Close, contentDescription = "Завершить звонок", tint = RiftRed)
+                }
+            }
+            if (!state.error.isNullOrBlank()) {
+                Text(state.error, color = RiftRed, fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
+            }
+        }
+    }
 }
 
 @Composable
