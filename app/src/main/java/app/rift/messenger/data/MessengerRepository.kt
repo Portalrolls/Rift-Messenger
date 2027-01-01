@@ -116,6 +116,34 @@ class MessengerRepository(
         FriendList(parse("friends"), parse("incoming"), parse("outgoing"))
     }
 
+    suspend fun searchUsers(query: String): Result<List<MessengerUser>> = apiCall {
+        val body = requireJson(api.searchUsers(query.trim(), 5))
+        val array = body.arrayAt("users") ?: body.asJsonArrayOrNull() ?: JsonArray()
+        array.mapNotNull { runCatching { gson.fromJson(it, MessengerUser::class.java) }.getOrNull() }
+    }
+
+    suspend fun sendFriendRequest(username: String): Result<Unit> = apiCall {
+        val query = username.trim()
+        require(query.isNotBlank()) { "Укажите никнейм пользователя." }
+        val results = searchUsers(query).getOrThrow()
+        val target = results.firstOrNull { it.username.equals(query, ignoreCase = true) }
+            ?: results.firstOrNull()
+            ?: error("Пользователь не найден.")
+        val id = target.id?.takeIf { it.isNotBlank() } ?: error("У пользователя отсутствует ID.")
+        requireJson(api.sendFriendRequest(id))
+        Unit
+    }
+
+    suspend fun acceptFriendRequest(userId: String): Result<Unit> = apiCall {
+        requireJson(api.acceptFriendRequest(userId))
+        Unit
+    }
+
+    suspend fun declineFriendRequest(userId: String): Result<Unit> = apiCall {
+        requireJson(api.declineFriendRequest(userId))
+        Unit
+    }
+
     suspend fun loadProfile(userId: String): Result<MessengerUser> = apiCall {
         val root = requireJsonObject(api.getUserProfile(userId))
         val user = root.get("user") ?: root
