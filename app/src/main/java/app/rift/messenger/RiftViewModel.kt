@@ -130,7 +130,8 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
             result.onFailure {
                 _state.value = _state.value.copy(
                     busy = false,
-                    error = it.message ?: "Не удалось подключиться к MC-Messenger."
+                    error = if (it is java.net.UnknownHostException) "Не найден адрес сервера. Проверьте интернет и DNS. ${it.message}"
+                        else it.message ?: "Не удалось подключиться к MC-Messenger."
                 )
             }
         }

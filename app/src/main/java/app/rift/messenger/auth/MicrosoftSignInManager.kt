@@ -1,6 +1,10 @@
 package app.rift.messenger.auth
 
 import android.app.Activity
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.Lifecycle
+import java.net.SocketException
+import java.net.UnknownHostException
 import android.content.Intent
 import android.net.Uri
 import app.rift.messenger.BuildConfig
@@ -63,77 +67,61 @@ class MicrosoftSignInManager {
                 activity.startActivity(Intent(Intent.ACTION_VIEW, authorizationUri))
             }
 
-            val code = server.accept().use { socket ->
-                require(socket.inetAddress.isLoopbackAddress) {
-                    "OAuth callback пришёл не с локального устройства."
-                }
-                socket.soTimeout = 15_000
-                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
-                val requestLine = reader.readLine().orEmpty()
-                require(requestLine.startsWith("GET ")) { "Неверный формат OAuth callback." }
-                while (true) {
-                    val header = reader.readLine() ?: break
-                    if (header.isEmpty()) break
-                }
+            // Browsers may open spare connections or drop them early, so keep
+            // accepting until the real callback arrives.
+            var code = ""
+            while (code.isEmpty()) {
+                server.accept().use { socket ->
+                    val parameters = runCatching {
+                        socket.soTimeout = 5_000
+                        val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+                        val target = reader.readLine().orEmpty().split(' ').getOrNull(1).orEmpty()
+                        while (!reader.readLine().isNullOrEmpty()) { }
+                        parseQuery(Uri.parse("http://localhost$target").encodedQuery.orEmpty())
+                    }.getOrDefault(emptyMap())
 
-                val requestTarget = requestLine.split(' ').getOrNull(1)
-                    ?: error("Не удалось прочитать OAuth callback.")
-                val query = Uri.parse("http://localhost$requestTarget").encodedQuery.orEmpty()
-                val parameters = parseQuery(query)
-                val receivedState = parameters["state"].orEmpty()
-                require(MessageDigest.isEqual(
-                    state.toByteArray(Charsets.UTF_8),
-                    receivedState.toByteArray(Charsets.UTF_8)
-                )) { "Microsoft вернул неправильный OAuth state. Повторите вход." }
-
-                val authorizationCode = parameters["code"].orEmpty()
-                val oauthError = parameters["error"]
-                val oauthDescription = parameters["error_description"]
-                writeBrowserResponse(
-                    socket,
-                    if (authorizationCode.isNotBlank()) "Вход завершён. Вернитесь в Rift Messenger."
-                    else "Не удалось завершить вход. Вернитесь в Rift Messenger."
-                )
-                if (!oauthError.isNullOrBlank()) {
-                    error(oauthDescription?.takeIf { it.isNotBlank() } ?: "Microsoft OAuth: $oauthError")
+                    if (parameters["state"] == state) {
+                        code = parameters["code"].orEmpty()
+                        // The page is cosmetic: a broken pipe here must not fail the sign-in.
+                        runCatching {
+                            writeBrowserResponse(socket, if (code.isNotEmpty()) "Вход завершён." else "Войти не удалось.")
+                        }
+                        if (code.isEmpty()) {
+                            error(parameters["error_description"] ?: parameters["error"] ?: "Microsoft не вернул код входа.")
+                        }
+                    }
                 }
-                require(authorizationCode.isNotBlank()) { "Microsoft не вернул authorization code." }
-                authorizationCode
             }
 
-            return exchangeAuthorizationCode(code, redirectUri, verifier)
+            awaitForeground(activity)
+            return withRetry { exchangeAuthorizationCode(code, redirectUri, verifier) }
         }
     }
 
-    private fun exchangeAuthorizationCode(code: String, redirectUri: String, verifier: String): String {
-        val form = FormBody.Builder()
-            .add("client_id", BuildConfig.MICROSOFT_CLIENT_ID)
-            .add("grant_type", "authorization_code")
-            .add("code", code)
-            .add("redirect_uri", redirectUri)
-            .add("code_verifier", verifier)
-            .add("scope", SCOPES)
-            .build()
+    /** Android can block network access while the browser covers the app. */
+    private fun awaitForeground(activity: Activity) {
+        val lifecycle = (activity as ComponentActivity).lifecycle
+        val deadline = System.currentTimeMillis() + CALLBACK_TIMEOUT_MS
+        while (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            check(System.currentTimeMillis() < deadline) { "Вход не завершён: вернитесь в приложение и повторите." }
+            Thread.sleep(200)
+        }
+    }
 
-        val request = Request.Builder()
-            .url(TOKEN_ENDPOINT)
-            .header("Accept", "application/json")
-            .post(form)
-            .build()
-
-        http.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                val errorJson = runCatching { JSONObject(body) }.getOrNull()
-                val description = errorJson?.optString("error_description")
-                    ?.takeIf { it.isNotBlank() }
-                throw IllegalStateException(
-                    description ?: "Microsoft token exchange завершился с HTTP ${response.code}."
-                )
+    private fun <T> withRetry(block: () -> T): T {
+        repeat(2) {
+            try {
+                return block()
+            } catch (_: UnknownHostException) {
+                Thread.sleep(1_500)
+            } catch (_: SocketException) {
+                Thread.sleep(1_500)
             }
-            val token = JSONObject(body).optString("access_token")
-            require(token.isNotBlank()) { "Microsoft не вернул access_token." }
-            return token
+        }
+        return try {
+            block()
+        } catch (e: UnknownHostException) {
+            throw IllegalStateException("Не найден адрес сервера Microsoft. Проверьте интернет и DNS. ${e.message}", e)
         }
     }
 
@@ -158,7 +146,7 @@ class MicrosoftSignInManager {
             <body style="background:#101114;color:#f1f2f3;font:16px system-ui;padding:48px 24px">
             <main style="max-width:460px;margin:auto">
             <p style="color:#e2434b;font-weight:700;letter-spacing:.12em">RIFT MESSENGER</p>
-            <h2>$message</h2><p style="color:#929ba5">Это окно можно закрыть.</p>
+            <h2>$message</h2><p><a href="riftmessenger://auth" style="color:#f1f2f3;font-size:20px">Вернуться в Rift</a></p>
             </main></body></html>
         """.trimIndent().toByteArray(Charsets.UTF_8)
         val output = socket.getOutputStream()
