@@ -65,6 +65,7 @@ dependencies {
     implementation("com.microsoft.identity.client:msal:8.6.0")
 
     implementation("io.coil-kt.coil3:coil-compose:3.7.0")
+    implementation("io.coil-kt.coil3:coil-network-okhttp:3.7.0")
     implementation("io.coil-kt.coil3:coil-svg:3.7.0")
 
     implementation("androidx.security:security-crypto:1.1.0")
