@@ -61,6 +61,10 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
         _state.value = _state.value.copy(error = null)
     }
 
+    fun showError(message: String) {
+        _state.value = _state.value.copy(error = message)
+    }
+
     fun setSearch(value: String) {
         _state.value = _state.value.copy(search = value)
     }
