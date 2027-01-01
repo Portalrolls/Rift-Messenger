@@ -134,3 +134,25 @@ data class FriendList(
     val incoming: List<MessengerUser> = emptyList(),
     val outgoing: List<MessengerUser> = emptyList()
 )
+
+
+data class MessengerSticker(
+    val id: Int,
+    val pack: String = "",
+    val emoji: String = "",
+    val url: String = "",
+    val kind: String = "image"
+)
+
+data class MessengerStickerPack(
+    val pack: String,
+    val name: String = "",
+    val count: Int = 0,
+    val owned: Boolean = false,
+    val cover: MessengerSticker? = null
+)
+
+data class MessengerStickerInventory(
+    val mine: List<MessengerSticker> = emptyList(),
+    val catalog: List<MessengerStickerPack> = emptyList()
+)
