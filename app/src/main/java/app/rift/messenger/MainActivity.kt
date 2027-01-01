@@ -344,11 +344,11 @@ private fun ScaffoldHome(
                 windowInsets = WindowInsets.navigationBars
             ) {
                 RiftTab.values().forEach { item ->
-                    val icon = when (item) {
-                        RiftTab.CHATS -> Icons.Default.ChatBubble
-                        RiftTab.FRIENDS -> Icons.Default.Group
-                        RiftTab.SERVERS -> Icons.Default.Groups
-                        RiftTab.PROFILE -> Icons.Default.Person
+                    val iconResource = when (item) {
+                        RiftTab.CHATS -> R.raw.upstream_chat
+                        RiftTab.FRIENDS -> R.raw.upstream_friend
+                        RiftTab.SERVERS -> R.raw.upstream_explore_servers
+                        RiftTab.PROFILE -> R.raw.upstream_show_users
                     }
                     NavigationBarItem(
                         selected = tab == item,
@@ -356,10 +356,10 @@ private fun ScaffoldHome(
                         icon = {
                             if (item == RiftTab.CHATS && state.conversations.sumOf { it.unreadCount } > 0) {
                                 BadgedBox({ Badge(containerColor = RiftRed) }) {
-                                    Icon(icon, contentDescription = item.title)
+                                    RiftSvgIcon(iconResource, item.title, 20.dp)
                                 }
                             } else {
-                                Icon(icon, contentDescription = item.title)
+                                RiftSvgIcon(iconResource, item.title, 20.dp)
                             }
                         },
                         label = { Text(item.title, fontSize = 10.sp) }
@@ -459,7 +459,7 @@ private fun HomeHeader(
             DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }, modifier = Modifier.background(RiftPanel)) {
                 DropdownMenuItem(
                     text = { Text("Выйти из аккаунта", color = RiftText) },
-                    leadingIcon = { Icon(Icons.Default.Close, null, tint = RiftRed) },
+                    leadingIcon = { RiftSvgIcon(R.raw.upstream_delete, null, 17.dp) },
                     onClick = {
                         menuExpanded = false
                         onSignOut()
@@ -841,10 +841,10 @@ private fun FriendRow(
             Text(statusLabel(user.presenceStatus), color = RiftMuted, fontSize = 11.sp)
         }
         IconButton(onClick = onMessage) {
-            Icon(Icons.Default.ChatBubble, contentDescription = "Написать", tint = RiftText, modifier = Modifier.size(18.dp))
+            RiftSvgIcon(R.raw.upstream_chat, "Написать", 18.dp)
         }
         IconButton(onClick = onProfile) {
-            Icon(Icons.Default.MoreVert, contentDescription = "Профиль", tint = RiftMuted)
+            RiftSvgIcon(R.raw.upstream_more_options, "Профиль и действия", 18.dp)
         }
     }
 }
@@ -863,6 +863,8 @@ private fun ChatScreen(
     var replyPreview by remember(conversation.id) { mutableStateOf<String?>(null) }
     var plusExpanded by remember { mutableStateOf(false) }
     var emojiExpanded by remember { mutableStateOf(false) }
+    var stickerExpanded by remember { mutableStateOf(false) }
+    var stickerCatalogExpanded by remember { mutableStateOf(false) }
     var callInfo by remember { mutableStateOf(false) }
     var showChannels by remember { mutableStateOf(false) }
     var showMembers by remember { mutableStateOf(false) }
@@ -909,18 +911,18 @@ private fun ChatScreen(
                 onClick = { conversation.peer?.id?.let(onOpenProfile) },
                 enabled = conversation.peer?.id != null
             ) {
-                Icon(Icons.Default.Person, contentDescription = "Профиль", tint = RiftMuted)
+                RiftSvgIcon(R.raw.upstream_show_users, "Профиль", 18.dp)
             }
             if (state.serverDetails != null) {
                 IconButton(onClick = { showChannels = true }) {
-                    Icon(Icons.Default.Tag, contentDescription = "Каналы", tint = RiftMuted)
+                    RiftSvgIcon(R.raw.upstream_topic, "Каналы", 18.dp)
                 }
                 IconButton(onClick = { showMembers = true }) {
-                    Icon(Icons.Default.Group, contentDescription = "Участники", tint = RiftMuted)
+                    RiftSvgIcon(R.raw.upstream_show_users, "Участники", 18.dp)
                 }
             } else {
                 IconButton(onClick = { callInfo = true }) {
-                    Icon(Icons.Default.Call, contentDescription = "Звонок", tint = RiftMuted)
+                    RiftSvgIcon(R.raw.upstream_call, "Звонок", 18.dp)
                 }
             }
         }
@@ -1068,6 +1070,53 @@ private fun ChatScreen(
                     }
                 }
             }
+            Box {
+                IconButton(onClick = { stickerExpanded = true }, modifier = Modifier.size(36.dp)) {
+                    RiftSvgIcon(R.raw.upstream_composer_sticker, "Стикеры", 19.dp)
+                }
+                DropdownMenu(
+                    expanded = stickerExpanded,
+                    onDismissRequest = { stickerExpanded = false },
+                    modifier = Modifier.background(RiftPanel)
+                ) {
+                    if (state.myStickers.isEmpty()) {
+                        DropdownMenuItem(
+                            text = { Text("Нет добавленных стикеров", color = RiftMuted, fontSize = 12.sp) },
+                            onClick = { stickerExpanded = false; viewModel.refreshStickerInventory() }
+                        )
+                    } else {
+                        state.myStickers.take(18).forEach { sticker ->
+                            DropdownMenuItem(
+                                text = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        AsyncImage(
+                                            model = sticker.url,
+                                            contentDescription = sticker.emoji,
+                                            modifier = Modifier.size(32.dp),
+                                            contentScale = ContentScale.Fit
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(sticker.emoji.ifBlank { "Стикер #${sticker.id}" }, color = RiftText, fontSize = 12.sp)
+                                    }
+                                },
+                                onClick = {
+                                    viewModel.sendSticker(sticker.id)
+                                    stickerExpanded = false
+                                }
+                            )
+                        }
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Управление наборами…", color = RiftRed, fontSize = 12.sp) },
+                        leadingIcon = { RiftSvgIcon(R.raw.upstream_menu_add_favorite, null, 17.dp) },
+                        onClick = {
+                            stickerExpanded = false
+                            stickerCatalogExpanded = true
+                            viewModel.refreshStickerInventory()
+                        }
+                    )
+                }
+            }
 
             IconButton(
                 enabled = !state.busy,
@@ -1100,6 +1149,61 @@ private fun ChatScreen(
                 Icon(Icons.Default.Send, contentDescription = "Отправить", tint = if (draft.isBlank()) RiftMuted else RiftRed)
             }
         }
+    }
+
+    if (stickerCatalogExpanded) {
+        AlertDialog(
+            onDismissRequest = { stickerCatalogExpanded = false },
+            title = { Text("Наборы стикеров", color = RiftText) },
+            text = {
+                if (state.stickerCatalog.isEmpty()) {
+                    Text("Каталог пока недоступен или в нём нет наборов.", color = RiftMuted, fontSize = 12.sp)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.height(320.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(state.stickerCatalog, key = { it.pack }) { pack ->
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(RiftPanelRaised)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (pack.cover?.url?.isNotBlank() == true) {
+                                    AsyncImage(
+                                        model = pack.cover.url,
+                                        contentDescription = pack.name,
+                                        modifier = Modifier.size(36.dp),
+                                        contentScale = ContentScale.Fit
+                                    )
+                                } else {
+                                    RiftSvgIcon(R.raw.upstream_sticker, null, 28.dp)
+                                }
+                                Spacer(Modifier.width(9.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(pack.name.ifBlank { pack.pack }, color = RiftText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("${pack.count} стикеров", color = RiftMuted, fontSize = 10.sp)
+                                }
+                                TextButton(
+                                    onClick = { viewModel.toggleStickerPack(pack.pack, !pack.owned) },
+                                    enabled = !state.busy
+                                ) {
+                                    Text(if (pack.owned) "Убрать" else "Добавить", color = if (pack.owned) RiftMuted else RiftRed, fontSize = 10.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { stickerCatalogExpanded = false }) {
+                    Text("Готово", color = RiftRed)
+                }
+            },
+            containerColor = RiftPanel
+        )
     }
 
     if (callInfo) {
@@ -1215,6 +1319,9 @@ private fun MessageRow(
         }
 
         Box {
+            IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(30.dp)) {
+                RiftSvgIcon(R.raw.upstream_more_options, "Действия с сообщением", 17.dp)
+            }
             DropdownMenu(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false },
@@ -1260,7 +1367,8 @@ private fun MessageRow(
                     onClick = { menuExpanded = false; onDeleteForMe() }
                 )
                 DropdownMenuItem(
-                    text = { Text("❤️  Реакция", color = RiftText) },
+                    text = { Text("Реакция", color = RiftText) },
+                    leadingIcon = { RiftSvgIcon(R.raw.upstream_reaction, null, 17.dp) },
                     onClick = { menuExpanded = false; onReact("❤️") }
                 )
             }
@@ -1472,7 +1580,7 @@ private fun ChannelPickerDialog(
                         modifier = Modifier.fillMaxWidth().clickable { onSelect(channel.id) }
                     ) {
                         Row(Modifier.padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Tag, null, tint = RiftMuted, modifier = Modifier.size(16.dp))
+                            RiftSvgIcon(R.raw.upstream_topic, null, 16.dp)
                             Spacer(Modifier.width(8.dp))
                             Text(channel.name, color = RiftText, fontSize = 13.sp)
                         }
@@ -1486,7 +1594,7 @@ private fun ChannelPickerDialog(
                             Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.HeadsetMic, null, tint = RiftMuted, modifier = Modifier.size(16.dp))
+                            RiftSvgIcon(R.raw.upstream_voice_channel, null, 16.dp)
                             Spacer(Modifier.width(8.dp))
                             Text(channel.name, color = RiftMuted, fontSize = 12.sp)
                             Spacer(Modifier.weight(1f))
