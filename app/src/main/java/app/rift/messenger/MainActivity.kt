@@ -366,7 +366,6 @@ private fun RiftApp(
                                                     "friends" -> { homePage = HomePage.FRIENDS; socialTab = SocialTab.CHATS }
                                                     "invites" -> { homePage = HomePage.INVITES; socialTab = SocialTab.CHATS }
                                                     "discover" -> { homePage = HomePage.DISCOVER; socialTab = SocialTab.CHATS }
-                                                    "mods" -> section = Section.CATALOG
                                                     "news" -> section = Section.NEWS
                                                     "skins" -> section = Section.SKINS
                                                     else -> section = Section.SETTINGS

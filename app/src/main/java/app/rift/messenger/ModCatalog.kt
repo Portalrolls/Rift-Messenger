@@ -1,6 +1,8 @@
 package app.rift.messenger
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -94,17 +96,21 @@ internal data class CatalogProject(
     val bodyHtml: String
 )
 
-/** Локальные имена типов контента: как фильтры каталога ПК-клиента. */
+/** Типы контента каталога: официальный значок слева от названия фильтра. */
+private data class CatalogType(val key: String, val label: String, val icon: String)
 private val CATALOG_TYPES = listOf(
-    "all" to "Все",
-    "mod" to "Моды",
-    "modpack" to "Модпаки",
-    "shader" to "Шейдеры",
-    "resourcepack" to "Наборы ресурсов",
-    "plugin" to "Плагины"
+    CatalogType("all", "Все", "catalog/type_all.svg"),
+    CatalogType("mod", "Моды", "catalog/type_mod.svg"),
+    CatalogType("modpack", "Модпаки", "catalog/type_modpack.svg"),
+    CatalogType("shader", "Шейдеры", "catalog/type_shader.svg"),
+    CatalogType("resourcepack", "Наборы ресурсов", "catalog/type_resourcepack.svg"),
+    CatalogType("plugin", "Плагины", "catalog/type_plugin.svg")
 )
 
-private val SOURCE_LABELS = mapOf("mr" to "Modrinth", "cf" to "CurseForge", "both" to "Оба")
+/** Официальные знаки платформ: Modrinth — из ассетов MC-Messenger, CurseForge — из набора самой Modrinth. */
+private fun sourceTitle(key: String): String = when (key) { "cf" -> "CurseForge"; "both" -> "Обе платформы"; else -> "Modrinth" }
+private fun sourceTone(key: String): Color = when (key) { "cf" -> CF_ORANGE; "both" -> RiftBlue; else -> MR_GREEN }
+private fun nextSource(key: String): String = when (key) { "mr" -> "cf"; "cf" -> "both"; else -> "mr" }
 
 /** Картинки Modrinth/CurseForge часть провайдеров не открывает — идём через прокси сайта. */
 internal fun catalogImage(url: String?): String? {
@@ -307,28 +313,39 @@ internal fun ModCatalogScreen(onBack: () -> Unit, onAskAgent: (String) -> Unit) 
         // Панель поиска: закреплена сверху и идёт вместе с пользователем при прокрутке.
         Column(Modifier.fillMaxWidth().background(RiftPanel).padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             RiftSearchBox(query, { query = it }, "Найти моды, модпаки, шейдеры…")
-            // Источник: MR — зелёный, CF — оранжевый, «Оба» — без дублей.
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                listOf("mr" to MR_GREEN, "cf" to CF_ORANGE, "both" to RiftBlue).forEach { (key, tone) ->
-                    val on = source == key
-                    Row(Modifier.clip(RoundedCornerShape(14.dp)).background(if (on) tone else RiftPanelRaised)
-                        .border(1.dp, if (on) tone else RiftBorder, RoundedCornerShape(14.dp))
-                        .clickable { Sounds.tap(); source = key }
-                        .padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(8.dp).clip(CircleShape).background(if (on) Color.White else tone))
-                        Spacer(Modifier.width(6.dp))
-                        Text(SOURCE_LABELS[key].orEmpty(), color = if (on) Color.White else RiftText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            // Источник: одна переключаемая плашка — Modrinth (зелёная) → CurseForge (оранжевая) → обе без дублей.
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Источник", color = RiftMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                val tone by animateColorAsState(sourceTone(source), tween(if (RiftPrefs.animations) 160 else 0), label = "sourceTone")
+                Row(Modifier.clip(RoundedCornerShape(14.dp)).background(tone)
+                    .border(1.dp, tone, RoundedCornerShape(14.dp))
+                    .clickable { Sounds.tap(); source = nextSource(source) }
+                    .padding(horizontal = 11.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (source == "both") {
+                        // Обе платформы сразу: официальные знаки рядом, без наложений.
+                        McIcon("catalog/modrinth.png", 15.dp, tint = Color.White)
+                        Spacer(Modifier.width(4.dp))
+                        McIcon("catalog/curseforge.svg", 12.dp, tint = Color.White)
+                    } else {
+                        McIcon(if (source == "cf") "catalog/curseforge.svg" else "catalog/modrinth.png", 15.dp, tint = Color.White)
                     }
+                    Spacer(Modifier.width(7.dp))
+                    Text(sourceTitle(source), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(6.dp))
+                    McIcon("tabs/arrowExpandTabs.svg", 11.dp, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.rotate(90f))
                 }
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.weight(1f))
                 Text(if (total > 0) "Найдено: $total" else "", color = RiftMuted, fontSize = 12.sp)
             }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                CATALOG_TYPES.forEach { (key, label) ->
-                    val on = type == key
-                    Text(label, color = if (on) Color.White else RiftMuted, fontSize = 12.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
-                        modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(if (on) RiftRed else RiftPanelSoft)
-                            .clickable { Sounds.tap(); type = key }.padding(horizontal = 12.dp, vertical = 6.dp))
+                CATALOG_TYPES.forEach { t ->
+                    val on = type == t.key
+                    Row(Modifier.clip(RoundedCornerShape(14.dp)).background(if (on) RiftRed else RiftPanelSoft)
+                        .clickable { Sounds.tap(); type = t.key }.padding(horizontal = 11.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        McIcon(t.icon, 13.dp, tint = if (on) Color.White else RiftMuted)
+                        Spacer(Modifier.width(6.dp))
+                        Text(t.label, color = if (on) Color.White else RiftMuted, fontSize = 12.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium)
+                    }
                 }
             }
         }
@@ -446,6 +463,15 @@ internal fun SourceBadge(hit: CatalogHit, large: Boolean = false) {
 }
 
 @Composable
+private fun Stat(icon: String, value: String, hint: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        McIcon(icon, 12.dp, tint = RiftMuted)
+        Spacer(Modifier.width(4.dp))
+        Text(value, color = RiftMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
 private fun CatalogPill(label: String, icon: String?, filled: Boolean = false, onClick: () -> Unit) {
     Row(Modifier.clip(RoundedCornerShape(8.dp)).background(if (filled) RiftRed else RiftPanelRaised)
         .clickable { Sounds.tap(); onClick() }.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -524,9 +550,9 @@ private fun CatalogDetail(
                                 if (hit.author.isNotBlank()) Text("автор · ${hit.author}", color = RiftMuted, fontSize = 12.sp)
                                 Spacer(Modifier.height(4.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Text("↓ ${humanCount(hit.downloads)}", color = RiftMuted, fontSize = 12.sp)
-                                    Text("♥ ${humanCount(hit.follows)}", color = RiftMuted, fontSize = 12.sp)
-                                    if (hit.dateModified > 0) Text("↻ ${relativeDays(hit.dateModified)}", color = RiftMuted, fontSize = 12.sp)
+                                    Stat("catalog/stat_downloads.svg", humanCount(hit.downloads), "Скачивания")
+                                    Stat("catalog/stat_follows.svg", humanCount(hit.follows), "Нравится")
+                                    if (hit.dateModified > 0) Stat("catalog/stat_updated.svg", relativeDays(hit.dateModified), "Обновлён")
                                 }
                             }
                         }
@@ -542,7 +568,7 @@ private fun CatalogDetail(
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             CatalogPill("Спросить у Агента", "tabs/ai.svg") { onAskAgent() }
                             Spacer(Modifier.weight(1f))
-                            CatalogPill(if (downloading) "…" else "Скачать последнюю", "newchatV2/addFile.svg", filled = true) {
+                            CatalogPill(if (downloading) "…" else "Скачать последнюю", "icons/import.svg", filled = true) {
                                 val best = versions.firstOrNull { it.releaseType == "release" && it.url.isNotBlank() } ?: versions.firstOrNull { it.url.isNotBlank() }
                                 if (best != null) onDownload(best)
                             }
@@ -619,6 +645,22 @@ private fun HtmlBlocks(html: String) {
                 Text("•", color = RiftMuted, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp, end = 8.dp))
                 HtmlText(b.text) { runCatching { uriHandler.openUri(it) } }
             }
+            // Цитата: полоса слева, как в проекте ПК-клиента.
+            "q" -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                Box(Modifier.width(3.dp).heightIn(min = 18.dp).clip(RoundedCornerShape(2.dp)).background(RiftBorder))
+                Spacer(Modifier.width(10.dp))
+                HtmlText(b.text) { runCatching { uriHandler.openUri(it) } }
+            }
+            // Картинка из описания: через прокси сайта, без искажения пропорций.
+            "img" -> {
+                val url = catalogImage(b.text)
+                if (url != null) AsyncImage(
+                    url, "Изображение из описания",
+                    Modifier.fillMaxWidth().heightIn(max = 300.dp).clip(RoundedCornerShape(10.dp)).background(RiftPanelRaised)
+                        .border(1.dp, RiftBorder, RoundedCornerShape(10.dp)),
+                    contentScale = ContentScale.Fit
+                )
+            }
             else -> HtmlText(b.text) { runCatching { uriHandler.openUri(it) } }
         }
     }
@@ -626,10 +668,17 @@ private fun HtmlBlocks(html: String) {
 
 private data class HtmlBlock(val kind: String, val text: String)
 
-/** Разбор HTML в блоки без WebView: h1-h6, абзацы, <li>, <br>, ссылки сохраняются. */
+/** Маркеры картинок в разобранном описании: src между ними. */
+private const val IMG_OPEN = '\u0005'
+private const val IMG_CLOSE = '\u0006'
+
+/** Разбор HTML в блоки без WebView: заголовки, абзацы, списки, цитаты, картинки и ссылки. */
 private fun parseHtmlBlocks(html: String): List<HtmlBlock> {
     var src = html
         .replace(Regex("(?is)<(script|style|noscript)[\\s>].*?</\\1>"), " ")
+        // Картинка-ссылка (бейджи) и одиночная картинка — на своих местах.
+        .replace(Regex("(?is)<a[^>]*>\\s*<img[^>]*src=\"([^\"]+)\"[^>]*>\\s*</a>")) { m -> "$IMG_OPEN${m.groupValues[1]}$IMG_CLOSE" }
+        .replace(Regex("(?is)<img[^>]*src=\"([^\"]+)\"[^>]*>")) { m -> "$IMG_OPEN${m.groupValues[1]}$IMG_CLOSE" }
         .replace(Regex("(?is)<br\\s*/?>"), "\n")
         .replace(Regex("(?is)</p>"), "\n\n")
         .replace(Regex("(?is)</h[1-6]>"), "\n\n")
@@ -641,8 +690,11 @@ private fun parseHtmlBlocks(html: String): List<HtmlBlock> {
     src = Regex("(?is)<li[^>]*>(.*?)</li>", RegexOption.DOT_MATCHES_ALL).replace(src) { m ->
         "\u0001li\u0001${htmlText(m.groupValues[1])}\u0002\n"
     }
-    src = Regex("(?is)<(p|blockquote)[^>]*>(.*?)</\\1>", RegexOption.DOT_MATCHES_ALL).replace(src) { m ->
-        "\u0001p\u0001${htmlText(m.groupValues[2])}\u0002\n\n"
+    src = Regex("(?is)<blockquote[^>]*>(.*?)</blockquote>", RegexOption.DOT_MATCHES_ALL).replace(src) { m ->
+        "\u0001q\u0001${htmlText(m.groupValues[1])}\u0002\n\n"
+    }
+    src = Regex("(?is)<p[^>]*>(.*?)</p>", RegexOption.DOT_MATCHES_ALL).replace(src) { m ->
+        "\u0001p\u0001${htmlText(m.groupValues[1])}\u0002\n\n"
     }
     src = htmlText(src)
     val out = ArrayList<HtmlBlock>()
@@ -652,7 +704,8 @@ private fun parseHtmlBlocks(html: String): List<HtmlBlock> {
             clean.isBlank() -> {}
             clean.startsWith("\u0001h\u0001") -> out += HtmlBlock("h", clean.removePrefix("\u0001h\u0001"))
             clean.startsWith("\u0001li\u0001") -> out += HtmlBlock("li", clean.removePrefix("\u0001li\u0001"))
-            else -> out += HtmlBlock("p", clean)
+            clean.startsWith("\u0001q\u0001") -> out += HtmlBlock("q", clean.removePrefix("\u0001q\u0001"))
+            else -> out += HtmlBlock("p", clean.removePrefix("\u0001p\u0001"))
         }
     }
     // Объединяем подряд идущие пункты списка, чтобы текст не рвался на абзацы.
@@ -662,14 +715,30 @@ private fun parseHtmlBlocks(html: String): List<HtmlBlock> {
         if (b.kind == "li" && last?.kind == "li") merged[merged.size - 1] = last.copy(text = last.text + "\n" + b.text)
         else merged += b
     }
-    return merged.filter { it.text.isNotBlank() }
+    // Картинки выделяем в собственные блоки; текст до и после сохраняем.
+    val expanded = ArrayList<HtmlBlock>()
+    for (b in merged) {
+        if (!b.text.contains(IMG_OPEN)) { expanded += b; continue }
+        var rest = b.text
+        while (rest.isNotEmpty()) {
+            val at = rest.indexOf(IMG_OPEN)
+            if (at < 0) { if (rest.isNotBlank()) expanded += HtmlBlock(b.kind, rest.trim(' ', '\n')); break }
+            if (at > 0 && rest.substring(0, at).trim(' ', '\n').isNotEmpty())
+                expanded += HtmlBlock(b.kind, rest.substring(0, at).trim(' ', '\n'))
+            val end = rest.indexOf(IMG_CLOSE, at)
+            if (end < 0) { expanded += HtmlBlock(b.kind, rest.substring(at).trim(' ', '\n')); break }
+            expanded += HtmlBlock("img", rest.substring(at + 1, end))
+            rest = rest.substring(end + 1)
+        }
+    }
+    return expanded.filter { it.text.isNotBlank() }
 }
 
 private fun htmlText(raw: String): String = raw
     .replace(Regex("(?is)<a[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>")) { m ->
         val href = m.groupValues[1]
         val label = m.groupValues[2].replace(Regex("<[^>]+>"), "").trim()
-        if (label.isBlank()) href else "\u0003$label\u0004$href\u0004"
+        if (label.isBlank()) href else "\u0003$label \u2197\u0004$href\u0004"
     }
     .replace(Regex("(?is)<(strong|b)>"), "**").replace(Regex("(?is)</(strong|b)>"), "**")
     .replace(Regex("(?is)<(em|i)>"), "").replace(Regex("(?is)</(em|i)>"), "")
