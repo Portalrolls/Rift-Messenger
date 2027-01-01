@@ -526,6 +526,15 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun pinMessage(messageId: String, pinned: Boolean) {
+        val conversation = _state.value.activeConversation ?: return
+        viewModelScope.launch {
+            repository.pin(conversation.id, messageId, pinned)
+                .onSuccess { refreshMessages() }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+        }
+    }
+
     fun toggleFavorite(messageId: String) {
         val next = _state.value.favorites.toMutableSet()
         if (!next.add(messageId)) next.remove(messageId)
