@@ -589,6 +589,13 @@ private fun FriendsScreen(
                             fontSize = 11.sp
                         )
                     },
+                    leadingIcon = {
+                        RiftSvgIcon(
+                            if (item == "Ожидание") R.raw.upstream_invites else R.raw.upstream_friend,
+                            null,
+                            14.dp
+                        )
+                    },
                     modifier = Modifier.padding(end = 5.dp)
                 )
             }
@@ -949,6 +956,7 @@ private fun ChatScreen(
                         onFavorite = { viewModel.toggleFavorite(conversation.id + ":" + message.id) },
                         onDeleteForMe = { viewModel.deleteForMe(message.id) },
                         onDeleteForEveryone = { viewModel.deleteForEveryone(message.id) },
+                        onPin = { viewModel.pinMessage(message.id, it) },
                         onReply = {
                             replyTo = message.id
                             replyPreview = message.body ?: message.attachment?.name ?: "Вложение"
@@ -1108,7 +1116,7 @@ private fun ChatScreen(
                     }
                     DropdownMenuItem(
                         text = { Text("Управление наборами…", color = RiftRed, fontSize = 12.sp) },
-                        leadingIcon = { RiftSvgIcon(R.raw.upstream_menu_add_favorite, null, 17.dp) },
+                        leadingIcon = { RiftSvgIcon(R.raw.upstream_sticker, null, 17.dp) },
                         onClick = {
                             stickerExpanded = false
                             stickerCatalogExpanded = true
@@ -1227,6 +1235,7 @@ private fun MessageRow(
     onDeleteForMe: () -> Unit,
     onDeleteForEveryone: () -> Unit,
     onReply: () -> Unit,
+    onPin: (Boolean) -> Unit,
     onEdit: (String) -> Unit,
     onReact: (String) -> Unit,
     canDeleteForEveryone: Boolean
@@ -1260,6 +1269,10 @@ private fun MessageRow(
             Spacer(Modifier.width(7.dp))
             Text(time, color = RiftMuted, fontSize = 10.sp)
             Spacer(Modifier.weight(1f))
+            if (message.pinned) {
+                RiftSvgIcon(R.raw.upstream_pin, "Закреплено", 14.dp)
+                Spacer(Modifier.width(5.dp))
+            }
             if (isFavorite) {
                 Box(
                     Modifier.size(22.dp).clip(RoundedCornerShape(7.dp)).background(RiftBlue),
@@ -1331,6 +1344,11 @@ private fun MessageRow(
                     text = { Text("Ответить", color = RiftText) },
                     leadingIcon = { RiftSvgIcon(R.raw.upstream_reply, null, 17.dp) },
                     onClick = { menuExpanded = false; onReply() }
+                )
+                DropdownMenuItem(
+                    text = { Text(if (message.pinned) "Открепить сообщение" else "Закрепить сообщение", color = RiftText) },
+                    leadingIcon = { RiftSvgIcon(R.raw.upstream_pin, null, 17.dp) },
+                    onClick = { menuExpanded = false; onPin(!message.pinned) }
                 )
                 DropdownMenuItem(
                     text = { Text(if (isFavorite) "Убрать из избранного" else "В избранное", color = RiftText) },
@@ -1495,12 +1513,12 @@ private fun ProfileScreen(
                     AssistChip(
                         onClick = { selectedSection = 0 },
                         label = { Text("Основное") },
-                        leadingIcon = { Icon(Icons.Default.Person, null, modifier = Modifier.size(15.dp)) }
+                        leadingIcon = { RiftSvgIcon(R.raw.upstream_show_users, null, 15.dp) }
                     )
                     AssistChip(
                         onClick = { selectedSection = 1 },
                         label = { Text("Ссылки") },
-                        leadingIcon = { Icon(Icons.Default.Tag, null, modifier = Modifier.size(15.dp)) }
+                        leadingIcon = { RiftSvgIcon(R.raw.upstream_composer_link, null, 15.dp) }
                     )
                 }
             }
