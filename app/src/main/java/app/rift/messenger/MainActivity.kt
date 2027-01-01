@@ -403,7 +403,10 @@ private fun ScaffoldHome(
                     RiftTab.FRIENDS -> FriendsScreen(
                         state = state,
                         onOpenProfile = { viewModel.openProfile(it) },
-                        onMessage = viewModel::openDirectMessage
+                        onMessage = viewModel::openDirectMessage,
+                        onAccept = viewModel::acceptFriendRequest,
+                        onDecline = viewModel::declineFriendRequest,
+                        onAddFriend = viewModel::sendFriendRequest
                     )
                     RiftTab.SERVERS -> ServersScreen(
                         state = state,
@@ -550,37 +553,202 @@ private fun ChatsScreen(
 private fun FriendsScreen(
     state: RiftUiState,
     onOpenProfile: (String) -> Unit,
-    onMessage: (MessengerUser) -> Unit
+    onMessage: (MessengerUser) -> Unit,
+    onAccept: (String) -> Unit,
+    onDecline: (String) -> Unit,
+    onAddFriend: (String) -> Unit
 ) {
-    val friends = state.friends.filter {
+    var filter by remember { mutableStateOf("Все") }
+    var addDialog by remember { mutableStateOf(false) }
+    var username by remember { mutableStateOf("") }
+
+    val friends = state.friends
+        .filter { (it.username ?: "").contains(state.search, ignoreCase = true) }
+        .filter { filter != "В сети" || it.presenceStatus == "online" }
+    val incoming = state.incomingRequests.filter {
         (it.username ?: "").contains(state.search, ignoreCase = true)
     }
-    if (friends.isEmpty()) {
-        EmptyPanel(
-            title = "Друзья",
-            subtitle = if (state.loading) "Загружаем список…" else "Список друзей MC-Messenger пока пуст."
-        )
-    } else {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 18.dp)
+    val outgoing = state.outgoingRequests.filter {
+        (it.username ?: "").contains(state.search, ignoreCase = true)
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            item {
-                Text(
-                    "ВСЕ ДРУЗЬЯ · " + friends.size,
-                    color = RiftMuted,
-                    fontSize = 10.sp,
-                    letterSpacing = 1.1.sp,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
+            listOf("В сети", "Все", "Ожидание").forEach { item ->
+                AssistChip(
+                    onClick = { filter = item },
+                    label = {
+                        Text(
+                            item,
+                            color = if (filter == item) RiftText else RiftMuted,
+                            fontSize = 11.sp
+                        )
+                    },
+                    modifier = Modifier.padding(end = 5.dp)
                 )
             }
-            items(friends, key = { it.id ?: it.username.orEmpty() }) { friend ->
-                FriendRow(
-                    user = friend,
-                    onProfile = { friend.id?.let(onOpenProfile) },
-                    onMessage = { onMessage(friend) }
-                )
+            Spacer(Modifier.weight(1f))
+            Button(
+                onClick = { addDialog = true },
+                shape = RoundedCornerShape(11.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = RiftRed),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 7.dp)
+            ) {
+                Text("Добавить", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
+        }
+
+        if (filter == "Ожидание") {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 18.dp)
+            ) {
+                item {
+                    Text(
+                        "ВХОДЯЩИЕ · ${incoming.size}",
+                        color = RiftMuted,
+                        fontSize = 10.sp,
+                        letterSpacing = 1.1.sp,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                    )
+                }
+                if (incoming.isEmpty()) {
+                    item { Text("Новых заявок нет.", color = RiftMuted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 5.dp)) }
+                }
+                items(incoming, key = { "in:" + (it.id ?: it.username.orEmpty()) }) { user ->
+                    FriendRequestRow(
+                        user = user,
+                        incoming = true,
+                        onProfile = { user.id?.let(onOpenProfile) },
+                        onMessage = { onMessage(user) },
+                        onAccept = { user.id?.let(onAccept) },
+                        onDecline = { user.id?.let(onDecline) }
+                    )
+                }
+                item {
+                    Text(
+                        "ОТПРАВЛЕННЫЕ · ${outgoing.size}",
+                        color = RiftMuted,
+                        fontSize = 10.sp,
+                        letterSpacing = 1.1.sp,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
+                    )
+                }
+                if (outgoing.isEmpty()) {
+                    item { Text("Отправленных заявок нет.", color = RiftMuted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 5.dp)) }
+                }
+                items(outgoing, key = { "out:" + (it.id ?: it.username.orEmpty()) }) { user ->
+                    FriendRequestRow(
+                        user = user,
+                        incoming = false,
+                        onProfile = { user.id?.let(onOpenProfile) },
+                        onMessage = { onMessage(user) },
+                        onAccept = {},
+                        onDecline = { user.id?.let(onDecline) }
+                    )
+                }
+            }
+        } else if (friends.isEmpty()) {
+            EmptyPanel(
+                title = "Друзья",
+                subtitle = if (state.loading) "Загружаем список…" else if (filter == "В сети") "Сейчас никто из друзей не в сети." else "Список друзей MC-Messenger пока пуст."
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 18.dp)
+            ) {
+                item {
+                    Text(
+                        (if (filter == "В сети") "ДРУЗЬЯ В СЕТИ" else "ВСЕ ДРУЗЬЯ") + " · " + friends.size,
+                        color = RiftMuted,
+                        fontSize = 10.sp,
+                        letterSpacing = 1.1.sp,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
+                    )
+                }
+                items(friends, key = { it.id ?: it.username.orEmpty() }) { friend ->
+                    FriendRow(
+                        user = friend,
+                        onProfile = { friend.id?.let(onOpenProfile) },
+                        onMessage = { onMessage(friend) }
+                    )
+                }
+            }
+        }
+    }
+
+    if (addDialog) {
+        AlertDialog(
+            onDismissRequest = { addDialog = false },
+            title = { Text("Добавить в друзья", color = RiftText) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Введи точный никнейм игрока MC-Messenger.", color = RiftMuted, fontSize = 12.sp)
+                    OutlinedTextField(
+                        value = username,
+                        onValueChange = { username = it },
+                        singleLine = true,
+                        placeholder = { Text("Никнейм", color = RiftMuted) },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = RiftText,
+                            unfocusedTextColor = RiftText,
+                            focusedBorderColor = RiftRed,
+                            unfocusedBorderColor = RiftBorder
+                        )
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = username.isNotBlank() && !state.busy,
+                    onClick = {
+                        onAddFriend(username.trim())
+                        username = ""
+                        addDialog = false
+                    }
+                ) { Text("Отправить заявку", color = RiftRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { addDialog = false }) { Text("Отмена", color = RiftMuted) }
+            },
+            containerColor = RiftPanel
+        )
+    }
+}
+
+@Composable
+private fun FriendRequestRow(
+    user: MessengerUser,
+    incoming: Boolean,
+    onProfile: () -> Unit,
+    onMessage: () -> Unit,
+    onAccept: () -> Unit,
+    onDecline: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RiftAvatar(url = user.avatarUrl ?: user.skinUrl, label = user.username ?: "?", size = 42.dp)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(user.username ?: "Игрок", color = RiftText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            Text(if (incoming) "Хочет добавить вас" else "Ожидает ответа", color = RiftMuted, fontSize = 10.sp)
+        }
+        if (incoming) {
+            IconButton(onClick = onAccept) {
+                Icon(Icons.Default.CheckCircle, contentDescription = "Принять", tint = RiftOnline, modifier = Modifier.size(20.dp))
+            }
+        }
+        IconButton(onClick = onDecline) {
+            Icon(Icons.Default.Close, contentDescription = "Отклонить", tint = RiftMuted, modifier = Modifier.size(19.dp))
+        }
+        IconButton(onClick = onProfile) {
+            Icon(Icons.Default.Person, contentDescription = "Профиль", tint = RiftMuted, modifier = Modifier.size(18.dp))
         }
     }
 }
