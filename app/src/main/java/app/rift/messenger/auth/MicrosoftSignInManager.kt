@@ -125,6 +125,38 @@ class MicrosoftSignInManager {
         }
     }
 
+    private fun exchangeAuthorizationCode(code: String, redirectUri: String, verifier: String): String {
+        val form = FormBody.Builder()
+            .add("client_id", BuildConfig.MICROSOFT_CLIENT_ID)
+            .add("grant_type", "authorization_code")
+            .add("code", code)
+            .add("redirect_uri", redirectUri)
+            .add("code_verifier", verifier)
+            .add("scope", SCOPES)
+            .build()
+
+        val request = Request.Builder()
+            .url(TOKEN_ENDPOINT)
+            .header("Accept", "application/json")
+            .post(form)
+            .build()
+
+        http.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val errorJson = runCatching { JSONObject(body) }.getOrNull()
+                val description = errorJson?.optString("error_description")
+                    ?.takeIf { it.isNotBlank() }
+                throw IllegalStateException(
+                    description ?: "Microsoft token exchange завершился с HTTP ${response.code}."
+                )
+            }
+            val token = JSONObject(body).optString("access_token")
+            require(token.isNotBlank()) { "Microsoft не вернул access_token." }
+            return token
+        }
+    }
+
     private fun parseQuery(query: String): Map<String, String> =
         query.split('&')
             .filter { it.isNotBlank() }
