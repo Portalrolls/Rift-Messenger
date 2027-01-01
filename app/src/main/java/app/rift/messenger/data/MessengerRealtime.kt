@@ -30,7 +30,8 @@ class MessengerRealtime(
     fun connect(
         sessionToken: String,
         onEvent: (String, JsonObject) -> Unit,
-        onFailure: () -> Unit
+        onFailure: () -> Unit,
+        onUnauthorized: () -> Unit
     ) {
         close()
         if (sessionToken.isBlank()) return
@@ -69,7 +70,14 @@ class MessengerRealtime(
                     response: okhttp3.Response?
                 ) {
                     source = null
-                    if (!stopped) onFailure()
+                    if (!stopped) {
+                        if (response?.code == 401) {
+                            stopped = true
+                            onUnauthorized()
+                        } else {
+                            onFailure()
+                        }
+                    }
                 }
 
                 override fun onClosed(eventSource: EventSource) {
