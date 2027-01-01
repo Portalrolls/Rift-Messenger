@@ -14,12 +14,37 @@ data class MessengerUser(
     val skinUrl: String? = null
 )
 
-data class SessionResponse(
-    val token: String,
-    val user: MessengerUser
+data class SessionResponse(val token: String, val user: MessengerUser)
+
+data class ConversationListResponse(val conversations: List<Conversation> = emptyList())
+
+data class Conversation(
+    val id: String,
+    val type: String,
+    val title: String? = null,
+    val peer: MessengerUser? = null,
+    val members: List<MessengerUser> = emptyList(),
+    val unreadCount: Int = 0,
+    val lastMessage: MessengerMessage? = null
 )
 
-data class ApiError(
-    val code: String? = null,
-    val error: String? = null
+data class MessageListResponse(val messages: List<MessengerMessage> = emptyList())
+
+data class MessengerMessage(
+    val id: String,
+    val conversationId: String? = null,
+    val senderId: String? = null,
+    val senderUsername: String? = null,
+    val body: String? = null,
+    val createdAt: Long? = null,
+    val editedAt: Long? = null,
+    val deleted: Boolean = false,
+    val kind: String? = null,
+    val replyToId: String? = null
+)
+
+data class SendMessageRequest(
+    val body: String,
+    val channelId: String? = null,
+    val replyToId: String? = null
 )
