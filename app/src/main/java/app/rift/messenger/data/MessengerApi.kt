@@ -29,6 +29,18 @@ interface MessengerApi {
     @GET("api/messenger/conversations/{conversationId}/channels")
     suspend fun getChannels(@Path("conversationId") conversationId: String): Response<JsonElement>
 
+    @POST("api/messenger/conversations/{conversationId}/channels")
+    suspend fun createChannel(
+        @Path("conversationId") conversationId: String,
+        @Body body: Map<String, Any?>
+    ): Response<JsonElement>
+
+    @POST("api/messenger/conversations/{conversationId}/categories")
+    suspend fun createCategory(
+        @Path("conversationId") conversationId: String,
+        @Body body: Map<String, String>
+    ): Response<JsonElement>
+
     @POST("api/messenger/conversations/{conversationId}/read")
     suspend fun markConversationRead(
         @Path("conversationId") conversationId: String

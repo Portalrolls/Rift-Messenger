@@ -50,6 +50,7 @@ data class RiftUiState(
     val activeConversation: Conversation? = null,
     val serverDetails: ServerDetails? = null,
     val serverRoles: List<ServerRole> = emptyList(),
+    val moderationBusyUserId: String? = null,
     val messages: List<MessengerMessage> = emptyList(),
     val selectedChannelId: String? = null,
     val search: String = "",
@@ -571,6 +572,85 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 .onFailure { _state.value = _state.value.copy(error = it.message) }
+        }
+    }
+
+    fun createServerChannel(name: String, kind: String) {
+        val conversation = _state.value.activeConversation ?: return
+        val categoryId = _state.value.serverDetails?.channels?.channels
+            ?.firstOrNull { it.id == _state.value.selectedChannelId }?.categoryId
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, error = null)
+            repository.createChannel(conversation.id, name, kind, categoryId)
+                .onSuccess {
+                    repository.loadServerDetails(conversation.id).onSuccess { details ->
+                        val created = details.channels.channels.firstOrNull { it.name == name.trim() && it.kind == kind }
+                        _state.value = _state.value.copy(
+                            serverDetails = details,
+                            selectedChannelId = created?.id ?: _state.value.selectedChannelId
+                        )
+                    }
+                }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+            _state.value = _state.value.copy(busy = false)
+        }
+    }
+
+    fun createServerCategory(name: String) {
+        val conversation = _state.value.activeConversation ?: return
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, error = null)
+            repository.createCategory(conversation.id, name)
+                .onSuccess {
+                    repository.loadServerDetails(conversation.id).onSuccess { details ->
+                        _state.value = _state.value.copy(serverDetails = details)
+                    }
+                }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+            _state.value = _state.value.copy(busy = false)
+        }
+    }
+
+    fun kickServerMember(userId: String) {
+        val conversation = _state.value.activeConversation ?: return
+        viewModelScope.launch {
+            _state.value = _state.value.copy(moderationBusyUserId = userId, error = null)
+            repository.kickMember(conversation.id, userId)
+                .onSuccess { reloadServerDetails(conversation.id) }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+            _state.value = _state.value.copy(moderationBusyUserId = null)
+        }
+    }
+
+    fun banServerMember(userId: String, reason: String) {
+        val conversation = _state.value.activeConversation ?: return
+        viewModelScope.launch {
+            _state.value = _state.value.copy(moderationBusyUserId = userId, error = null)
+            repository.banMember(conversation.id, userId, reason)
+                .onSuccess { reloadServerDetails(conversation.id) }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+            _state.value = _state.value.copy(moderationBusyUserId = null)
+        }
+    }
+
+    fun muteServerMember(userId: String, reason: String, minutes: Int = 60) {
+        val conversation = _state.value.activeConversation ?: return
+        viewModelScope.launch {
+            _state.value = _state.value.copy(moderationBusyUserId = userId, error = null)
+            repository.muteMember(conversation.id, userId, reason, minutes)
+                .onSuccess { reloadServerDetails(conversation.id) }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+            _state.value = _state.value.copy(moderationBusyUserId = null)
+        }
+    }
+
+    private fun reloadServerDetails(conversationId: String) {
+        viewModelScope.launch {
+            repository.loadServerDetails(conversationId).onSuccess { details ->
+                _state.value = _state.value.copy(serverDetails = details)
+            }.onFailure {
+                _state.value = _state.value.copy(error = it.message)
+            }
         }
     }
 

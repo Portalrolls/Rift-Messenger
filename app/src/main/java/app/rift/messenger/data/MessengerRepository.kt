@@ -396,6 +396,82 @@ class MessengerRepository(
         Unit
     }
 
+    suspend fun createChannel(
+        conversationId: String,
+        name: String,
+        kind: String,
+        categoryId: String? = null
+    ): Result<Channel> = apiCall {
+        require(name.isNotBlank()) { "Укажи название канала." }
+        require(kind == "text" || kind == "voice") { "Неизвестный тип канала." }
+        val body = mutableMapOf<String, Any?>(
+            "name" to name.trim().take(64),
+            "kind" to kind,
+            "categoryId" to categoryId
+        )
+        if (kind == "text") {
+            body["channel_kind"] = "text"
+            body["topic"] = ""
+            body["slowmode_seconds"] = 0
+        } else {
+            body["user_limit"] = 0
+        }
+        val root = requireJsonObject(api.createChannel(conversationId, body))
+        gson.fromJson(root.get("channel") ?: root, Channel::class.java)
+    }
+
+    suspend fun createCategory(conversationId: String, name: String): Result<ChannelCategory> = apiCall {
+        require(name.isNotBlank()) { "Укажи название категории." }
+        val root = requireJsonObject(api.createCategory(conversationId, mapOf("name" to name.trim().take(64))))
+        gson.fromJson(root.get("category") ?: root, ChannelCategory::class.java)
+    }
+
+    suspend fun kickMember(conversationId: String, userId: String): Result<Unit> = apiCall {
+        requireJson(api.kickMember(conversationId, userId))
+        Unit
+    }
+
+    suspend fun banMember(
+        conversationId: String,
+        userId: String,
+        reason: String,
+        permanent: Boolean = true
+    ): Result<Unit> = apiCall {
+        requireJson(
+            api.banUser(
+                conversationId,
+                mapOf("userId" to userId, "reason" to reason.trim().take(300), "permanent" to permanent)
+            )
+        )
+        Unit
+    }
+
+    suspend fun muteMember(
+        conversationId: String,
+        userId: String,
+        reason: String,
+        minutes: Int = 60
+    ): Result<Unit> = apiCall {
+        require(minutes in 1..10080) { "Длительность мута должна быть от 1 до 10080 минут." }
+        requireJson(
+            api.muteMember(
+                conversationId,
+                userId,
+                mapOf("minutes" to minutes, "reason" to reason.trim().take(300))
+            )
+        )
+        Unit
+    }
+
+    suspend fun setMemberNickname(
+        conversationId: String,
+        userId: String,
+        nickname: String?
+    ): Result<Unit> = apiCall {
+        requireJson(api.setMemberNickname(conversationId, userId, mapOf("nickname" to nickname?.trim()?.take(32))))
+        Unit
+    }
+
     suspend fun loadProfile(userId: String): Result<MessengerUser> = apiCall {
         val root = requireJsonObject(api.getUserProfile(userId))
         val user = root.get("user") ?: root
