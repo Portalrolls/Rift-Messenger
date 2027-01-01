@@ -1,0 +1,174 @@
+package app.rift.messenger
+
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.rift.messenger.data.*
+import coil3.compose.AsyncImage
+import kotlinx.coroutines.launch
+
+/** «Настроить свой профиль» из MC-Messenger: описание, ссылки, тег сервера и обложка. */
+@Composable
+internal fun ProfileEditorScreen(state: RiftUiState, onClose: () -> Unit) {
+    val me = state.me ?: return
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val users by Social.users.collectAsState()
+    val servers by Social.servers.collectAsState()
+    LaunchedEffect(me.id) { me.id?.let { Social.loadUser(it) } }
+    val social = me.id?.let { users[it] }
+    var bio by remember(social) { mutableStateOf(social?.bio ?: me.bio.orEmpty()) }
+    var youtube by remember(social) { mutableStateOf(social?.links?.get("youtube").orEmpty()) }
+    var telegram by remember(social) { mutableStateOf(social?.links?.get("telegram").orEmpty()) }
+    var namemc by remember(social) { mutableStateOf(social?.links?.get("namemc").orEmpty()) }
+    var tagServer by remember(social) { mutableStateOf(social?.guildTag?.serverId.orEmpty()) }
+    var banner by remember(social) { mutableStateOf(social?.bannerUrl) }
+    var busy by remember { mutableStateOf(false) }
+    fun toast(s: String) = Toast.makeText(ctx, s, Toast.LENGTH_SHORT).show()
+    BackHandler(onBack = onClose)
+
+    // Для выбора подходят серверы, где уже есть тег, как в MC.
+    val tagOptions = listOf("" to "Без тега сервера") + state.conversations.filter { it.isServer }.mapNotNull { c ->
+        val t = servers[c.id]?.tag?.name ?: return@mapNotNull null
+        c.id to "${c.title ?: "Сервер"} · $t"
+    }
+    LaunchedEffect(state.conversations.size) {
+        state.conversations.filter { it.isServer && servers[it.id] == null }.take(20).forEach { runCatching { Social.loadServer(it.id) } }
+    }
+    val pickBanner = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        scope.launch {
+            val data = ServerAdmin.imageDataUrl(ctx, uri, 1280) ?: return@launch toast("Не удалось открыть изображение")
+            ServerAdmin.setBanner(data)
+                .onSuccess { banner = data; toast("Обложка сохранена"); me.id?.let { Social.loadUser(it) } }
+                .onFailure { toast(it.message ?: "Обложка доступна с Prime") }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(RiftBg).navigationBarsPadding()) {
+        Row(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onClose) { McIcon("icons/back.svg", 20.dp, tint = RiftText, description = "Назад") }
+            Text("Настроить профиль", color = RiftText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        }
+        HorizontalDivider(color = RiftBorder)
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // Превью как карточка профиля
+            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(RiftPanel)) {
+                Column {
+                    Box(Modifier.fillMaxWidth().height(96.dp).background(RiftPanelRaised)) {
+                        val b = banner?.let { if (it.startsWith("data:")) it else resolveMessengerAssetUrl(it) }
+                        if (!b.isNullOrBlank()) AsyncImage(b, "Обложка", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    }
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        FaceAvatar(me, 48.dp, showStatus = true)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(me.shownName, color = RiftText, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("@" + (me.username ?: me.shownName), color = RiftMuted, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+            FormLabel("Описание")
+            FormField(bio, { bio = it }, placeholder = "До 500 символов", singleLine = false, maxLength = 500, minLines = 3)
+            FormLabel("YouTube")
+            FormField(youtube, { youtube = it }, maxLength = 200)
+            FormLabel("Telegram")
+            FormField(telegram, { telegram = it }, maxLength = 200)
+            FormLabel("NameMC")
+            FormField(namemc, { namemc = it }, maxLength = 200)
+            FormLabel("Тег сервера")
+            SelectField(tagOptions, tagServer, { tagServer = it })
+            PillButton("Обложка", modifier = Modifier.fillMaxWidth()) { pickBanner.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+            PillButton("Сохранить профиль", primary = true, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                busy = true
+                scope.launch {
+                    val links = mapOf("youtube" to youtube.trim(), "telegram" to telegram.trim(), "namemc" to namemc.trim())
+                    val r = ServerAdmin.saveProfile(bio.trim(), links)
+                        .mapCatching { ServerAdmin.setGuildTag(tagServer.ifBlank { null }).getOrThrow() }
+                    r.onSuccess { toast("Профиль сохранён"); me.id?.let { Social.loadUser(it) }; onClose() }
+                        .onFailure { toast(it.message ?: "Не удалось сохранить профиль") }
+                    busy = false
+                }
+            }
+            PillButton("Отмена", modifier = Modifier.fillMaxWidth()) { onClose() }
+        }
+    }
+}
+
+/** Настройки у профиля игрока (шестерёнка в нижней панели, как в MC-Messenger). */
+@Composable
+internal fun AppSettingsScreen(state: RiftUiState, viewModel: RiftViewModel, onBack: () -> Unit, onOpenProfile: (String) -> Unit) {
+    var editor by remember { mutableStateOf(false) }
+    var picker by remember { mutableStateOf(false) }
+    var confirmOut by remember { mutableStateOf(false) }
+    val me = state.me
+    if (editor) { ProfileEditorScreen(state, onClose = { editor = false }); return }
+    BackHandler(onBack = onBack)
+    Column(Modifier.fillMaxSize().background(RiftBg)) {
+        Row(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { McIcon("icons/back.svg", 20.dp, tint = RiftText, description = "Назад") }
+            Text("Настройки", color = RiftText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        }
+        HorizontalDivider(color = RiftBorder)
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (me != null) {
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(RiftPanel).clickable { me.id?.let(onOpenProfile) }.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    FaceAvatar(me, 52.dp, showStatus = true)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(me.shownName, color = RiftText, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text(presenceLabel(me), color = RiftMuted, fontSize = 12.sp)
+                    }
+                    Text("›", color = RiftFaint, fontSize = 18.sp)
+                }
+                PillButton("Настроить профиль", primary = true, modifier = Modifier.fillMaxWidth()) { editor = true }
+            }
+            SectionLabel("Внешний вид", Modifier.padding(top = 8.dp))
+            Text("Цвет акцента", color = RiftText, fontSize = 14.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                listOf(0xFFED4245, 0xFF5865F2, 0xFF3BA55D, 0xFFF0A020, 0xFFE662B7).map { Color(it) }.forEach { c ->
+                    Box(Modifier.size(34.dp).clip(CircleShape).background(c)
+                        .then(if (RiftPrefs.accent == c) Modifier.border(2.dp, RiftText, CircleShape) else Modifier)
+                        .clickable { RiftPrefs.pickAccent(c) })
+                }
+                Box(Modifier.size(34.dp).clip(CircleShape).border(1.dp, RiftBorder, CircleShape).clickable { picker = true }, contentAlignment = Alignment.Center) {
+                    Text("+", color = RiftMuted, fontSize = 18.sp)
+                }
+            }
+            ToggleRow("Анимации интерфейса", "Плавные переходы между экранами", RiftPrefs.animations) { RiftPrefs.toggle("animations", it) }
+            ToggleRow("Новогодний режим", "Снег поверх интерфейса", RiftPrefs.snow) { RiftPrefs.toggle("snow", it) }
+            SectionLabel("Уведомления", Modifier.padding(top = 8.dp))
+            ToggleRow("Уведомления", "Сообщения, упоминания и звонки", RiftPrefs.notifications) { RiftPrefs.toggle("notifications", it) }
+            SectionLabel("Аккаунт", Modifier.padding(top = 8.dp))
+            PillButton("Выйти из аккаунта", danger = true, modifier = Modifier.fillMaxWidth()) { confirmOut = true }
+            Text("Rift Messenger · MC-Messenger для Android", color = RiftFaint, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
+        }
+    }
+    if (picker) AccentPicker { picker = false }
+    if (confirmOut) ConfirmDialog("Выйти из аккаунта", "Понадобится снова войти через Microsoft или Ely.by.", "Выйти",
+        onConfirm = { confirmOut = false; viewModel.signOut() }, onDismiss = { confirmOut = false })
+}

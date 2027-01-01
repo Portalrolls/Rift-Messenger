@@ -139,6 +139,8 @@ internal fun FullProfileScreen(
     val isMe = user.id == state.me?.id
     var tab by remember { mutableIntStateOf(0) }
     var menu by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
+    if (editing) { ProfileEditorScreen(state, onClose = { editing = false }); return }
     val uri = LocalUriHandler.current
     Column(Modifier.fillMaxSize().background(RiftBg).verticalScroll(rememberScrollState())) {
         Box {
@@ -162,7 +164,7 @@ internal fun FullProfileScreen(
                 PillButton("Написать", primary = true, modifier = Modifier.weight(1f)) { onBack(); viewModel.openDirectMessage(user) }
                 if (state.friends.none { it.id == user.id } && !user.isBot) PillButton("В друзья", modifier = Modifier.weight(1f)) { user.username?.let(viewModel::sendFriendRequest) }
                 PillButton("⋯") { menu = true }
-            } else PillButton("Выйти из аккаунта", danger = true, modifier = Modifier.fillMaxWidth()) { viewModel.signOut() }
+            } else PillButton("Настроить свой профиль", primary = true, modifier = Modifier.fillMaxWidth()) { editing = true }
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(RiftPanel).padding(3.dp)) {
                 listOf("Основное", "Ссылки").forEachIndexed { i, label ->

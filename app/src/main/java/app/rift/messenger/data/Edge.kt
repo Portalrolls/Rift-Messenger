@@ -135,14 +135,16 @@ object Edge {
         }
     }
 
-    private fun rewrite(url: HttpUrl): HttpUrl =
-        if (isEdgeHost(url.host) && url.host != host) url.newBuilder().host(host).build() else url
+    private fun rewrite(url: HttpUrl, direct: Boolean = false): HttpUrl =
+        if (!direct && isEdgeHost(url.host) && url.host != host) url.newBuilder().host(host).build() else url
 
     /** Переписывает хост на активный вход, ставит заголовки клиента и делает GET-failover. */
     private val edgeInterceptor = Interceptor { chain ->
         val original = chain.request()
         val onEdge = isEdgeHost(original.url.host)
-        val builder = original.newBuilder().url(rewrite(original.url))
+        // x-uc-direct: запрос обязан уйти именно на указанный вход (Pixi Pro/Ultra/Flash — только EU).
+        val direct = original.header("x-uc-direct") != null
+        val builder = original.newBuilder().url(rewrite(original.url, direct)).removeHeader("x-uc-direct")
         if (onEdge) {
             builder.header("User-Agent", "Undefined-Client")
             if (original.header("Accept") == null) builder.header("Accept", "application/json")
@@ -151,7 +153,7 @@ object Edge {
             }
         }
         val request = builder.build()
-        val canFailover = onEdge && request.method == "GET" && request.header("x-uc-no-failover") == null
+        val canFailover = onEdge && !direct && request.method == "GET" && request.header("x-uc-no-failover") == null
         try {
             val response = chain.proceed(request)
             if (canFailover && response.code in setOf(502, 503, 504) && failover()) {

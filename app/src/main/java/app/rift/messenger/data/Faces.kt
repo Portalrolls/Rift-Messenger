@@ -50,6 +50,12 @@ object Faces {
         return Edge.base + "api/skin/image?url=" + URLEncoder.encode(text, "UTF-8")
     }
 
+    /** Похоже на текстуру скина (а не на готовую картинку): textures.minecraft, ely skins, /skins/. */
+    private fun looksLikeSkin(raw: String): Boolean {
+        val v = raw.lowercase()
+        return "skin" in v || "textures" in v || "texture" in v
+    }
+
     fun isBot(user: MessengerUser?): Boolean =
         user != null && (user.provider == "bot" || user.id?.startsWith("bot:") == true)
 
@@ -63,12 +69,12 @@ object Faces {
             return when {
                 isFinishedHead(raw) -> Face(abs, false)
                 isWornTexture(raw) -> Face(proxied(abs), true)
-                // Бот или своя картинка: как есть, но лист 64×64 всё равно скропаем.
-                else -> Face(abs, true)
+                // Бот или своя картинка — как есть (кроп 8×8 испортил бы иконку бота).
+                else -> Face(abs, !isBot(user) && looksLikeSkin(raw))
             }
         }
         val avatar = user.avatarUrl?.trim().orEmpty()
-        if (avatar.isNotBlank()) return Face(resolveMessengerAssetUrl(avatar), true)
+        if (avatar.isNotBlank()) return Face(resolveMessengerAssetUrl(avatar), !isBot(user) && looksLikeSkin(avatar))
         return null
     }
 
@@ -76,6 +82,7 @@ object Faces {
     suspend fun resolve(user: MessengerUser?): Face? {
         if (user == null) return null
         quick(user)?.let { return it }
+        if (isBot(user)) return null
         val key = user.id ?: user.uuid ?: user.username ?: return null
         cache[key]?.let { return it }
         val lock = locks.getOrPut(key) { Mutex() }

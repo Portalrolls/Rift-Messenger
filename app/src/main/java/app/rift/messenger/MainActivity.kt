@@ -49,6 +49,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.border
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -292,20 +294,29 @@ private fun RiftApp(
                                             onOpenChat = { conv -> viewModel.openConversation(conv) },
                                             onOpenProfile = { profileCard = it },
                                             onShowMembers = { showMembers = true },
-                                            onOpenAgent = { section = Section.AGENT }
+                                            onOpenAgent = { section = Section.AGENT },
+                                            onOpenNews = { section = Section.NEWS }
                                         )
                                     }
                                     UserBar(state, viewModel, onOpenProfile = { profileCard = it }, onSettings = { section = Section.SETTINGS })
                                 }
-                                Section.NEWS -> NewsScreen(me = state.me, onOpenProfile = { profileCard = it })
+                                Section.NEWS -> Column(Modifier.fillMaxSize().navigationBarsPadding()) {
+                                    Row(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(onClick = { section = Section.CHATS }) { McIcon("icons/back.svg", 20.dp, tint = RiftText, description = "Назад") }
+                                        McIcon("tabs/news.svg", 18.dp, tint = RiftText)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Новости", color = RiftText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    androidx.compose.material3.HorizontalDivider(color = RiftBorder)
+                                    Box(Modifier.weight(1f)) { NewsScreen(me = state.me, onOpenProfile = { profileCard = it }) }
+                                }
                                 Section.AGENT -> app.rift.messenger.agent.PixiAgentScreen(myName = state.me?.shownName.orEmpty(), onBack = { section = Section.CHATS })
-                                Section.SETTINGS -> SettingsScreen()
+                                Section.SETTINGS -> Box(Modifier.fillMaxSize().navigationBarsPadding()) {
+                                    AppSettingsScreen(state, viewModel, onBack = { section = Section.CHATS }, onOpenProfile = { profileCard = it })
+                                }
                             }
                         }
                     }
-                }
-                if (!inChat && state.profile == null && section != Section.AGENT) {
-                    BottomBar(section, unread = state.conversations.sumOf { it.unreadCount }, me = state.me) { section = it }
                 }
             }
         }
@@ -346,36 +357,6 @@ private fun RiftApp(
                 },
                 containerColor = RiftPanel
             )
-        }
-    }
-}
-
-@Composable
-private fun BottomBar(section: Section, unread: Int, me: MessengerUser?, onSelect: (Section) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().background(RiftPanel).navigationBarsPadding().height(58.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        listOf(
-            Triple(Section.CHATS, "Чаты", "tabs/chats.svg"),
-            Triple(Section.NEWS, "Новости", "tabs/news.svg"),
-            Triple(Section.AGENT, "Pixi", "tabs/ai.svg"),
-            Triple(Section.SETTINGS, "Настройки", "icons/chats/groupControls/settings.svg"),
-        ).forEach { (sec, label, icon) ->
-            val on = section == sec
-            Column(
-                Modifier.weight(1f).fillMaxHeight().clickable { onSelect(sec) },
-                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
-            ) {
-                Box {
-                    McIcon(icon, 22.dp, tint = if (on) RiftText else RiftFaint, description = label)
-                    if (sec == Section.CHATS && unread > 0) Box(
-                        Modifier.align(Alignment.TopEnd).offset(x = 8.dp, y = (-4).dp).clip(CircleShape).background(RiftDnd).padding(horizontal = 4.dp)
-                    ) { Text(if (unread > 99) "99+" else unread.toString(), color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold) }
-                }
-                Spacer(Modifier.height(3.dp))
-                Text(label, color = if (on) RiftText else RiftFaint, fontSize = 11.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium)
-            }
         }
     }
 }
@@ -1017,18 +998,28 @@ internal fun RiftVoiceControlsPanel(
     people: Map<String?, MessengerUser>,
     onMute: () -> Unit,
     onSpeaker: () -> Unit,
-    onHangup: () -> Unit
+    onHangup: () -> Unit,
+    onScreenStart: (android.content.Intent) -> Unit = {},
+    onScreenStop: () -> Unit = {},
+    videoFor: (String) -> org.webrtc.VideoTrack? = { null },
+    egl: org.webrtc.EglBase.Context? = null,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val projection = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val data = result.data
+        if (result.resultCode == android.app.Activity.RESULT_OK && data != null) onScreenStart(data)
+    }
     val others = if (state.phase == "voice") {
         state.participants.filter { it.userId != me?.id }.map { it.userId to it.username }
     } else listOf(state.peerId.orEmpty() to state.peerName)
     val tiles = listOf(me?.id.orEmpty() to (me?.shownName ?: "")) + others
+    var watching by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxWidth().background(Color(0xFF101114)).padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
             when (state.phase) {
                 "outgoing" -> "Вызываем…"
                 "connecting" -> "Соединяемся…"
-                "voice" -> "Голосовой канал"
+                "voice" -> if (state.sharingScreen) "Голосовой канал · вы показываете экран" else "Голосовой канал"
                 else -> "Разговор"
             },
             color = RiftMuted, fontSize = 12.sp
@@ -1038,23 +1029,81 @@ internal fun RiftVoiceControlsPanel(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             tiles.forEach { (id, name) ->
-                val user = people[id]
+                val user = people[id] ?: MessengerUser(id = id, username = name)
+                val talking = id in state.speaking
+                val live = id in state.screenSharers
                 Column(
-                    Modifier.width(104.dp).clip(RoundedCornerShape(12.dp)).background(RiftPanel).padding(12.dp),
+                    Modifier.width(104.dp).clip(RoundedCornerShape(12.dp)).background(RiftPanel)
+                        .border(2.dp, if (talking) RiftOnline else Color.Transparent, RoundedCornerShape(12.dp))
+                        .clickable(enabled = live && id != me?.id) { watching = id }
+                        .padding(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    RiftAvatar(user?.avatarUrl ?: user?.skinUrl, name.ifBlank { "?" }, 52.dp)
-                    Text(name.ifBlank { "Игрок" }, color = RiftText, fontSize = 12.sp, maxLines = 1)
+                    FaceAvatar(user, 52.dp)
+                    Spacer(Modifier.height(6.dp))
+                    Text(user.shownName.ifBlank { "Игрок" }, color = RiftText, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (live) Text(if (id == me?.id) "В ЭФИРЕ" else "Смотреть", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(top = 4.dp).clip(RoundedCornerShape(4.dp)).background(RiftDnd).padding(horizontal = 5.dp, vertical = 1.dp))
                 }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             CallButton(if (state.muted) R.raw.upstream_voice_mic_muted else R.raw.upstream_voice_mic, "Микрофон", RiftPanelRaised, onMute)
             CallButton(if (state.speakerphone) R.raw.upstream_voice_sound else R.raw.upstream_voice_sound_muted, "Динамик", RiftPanelRaised, onSpeaker)
+            if (state.phase == "voice") Box(
+                Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(if (state.sharingScreen) RiftOnline else RiftPanelRaised)
+                    .clickable {
+                        if (state.sharingScreen) onScreenStop()
+                        else {
+                            val mpm = context.getSystemService(android.content.Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+                            projection.launch(mpm.createScreenCaptureIntent())
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) { McIcon(if (state.sharingScreen) "newStream/StreamStop.svg" else "newStream/DisplayIcon.svg", 24.dp, tint = Color.White,
+                description = if (state.sharingScreen) "Остановить показ" else "Показать экран") }
             CallButton(R.raw.upstream_voice_call_end, "Завершить", Color(0xFFC83234), onHangup)
         }
         state.error?.let { Text(it, color = RiftRed, fontSize = 11.sp) }
     }
+    watching?.let { uid ->
+        val track = videoFor(uid)
+        androidx.compose.ui.window.Dialog(onDismissRequest = { watching = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                if (track != null && egl != null) ScreenVideo(track, egl, Modifier.fillMaxSize())
+                else Text("Ожидаем видео…", color = RiftMuted, modifier = Modifier.align(Alignment.Center))
+                IconButton(onClick = { watching = null }, modifier = Modifier.statusBarsPadding().padding(8.dp).align(Alignment.TopStart)
+                    .clip(CircleShape).background(Color(0x66000000))) {
+                    McIcon("icons/back.svg", 20.dp, tint = Color.White, description = "Закрыть")
+                }
+                Text(people[uid]?.shownName ?: "", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.statusBarsPadding().padding(top = 20.dp).align(Alignment.TopCenter))
+            }
+        }
+    }
+}
+
+/** Показ экрана участника: SurfaceViewRenderer из WebRTC. */
+@Composable
+private fun ScreenVideo(track: org.webrtc.VideoTrack, egl: org.webrtc.EglBase.Context, modifier: Modifier) {
+    val renderer = remember { mutableStateOf<org.webrtc.SurfaceViewRenderer?>(null) }
+    androidx.compose.ui.viewinterop.AndroidView(modifier = modifier, factory = { ctx ->
+        org.webrtc.SurfaceViewRenderer(ctx).apply {
+            init(egl, null)
+            setScalingType(org.webrtc.RendererCommon.ScalingType.SCALE_ASPECT_FIT)
+            setEnableHardwareScaler(true)
+            renderer.value = this
+        }
+    })
+    DisposableEffect(track, renderer.value) {
+        val r = renderer.value
+        if (r != null) runCatching { track.addSink(r) }
+        onDispose {
+            if (r != null) { runCatching { track.removeSink(r) } }
+        }
+    }
+    DisposableEffect(Unit) { onDispose { runCatching { renderer.value?.release() } } }
 }
 
 @Composable

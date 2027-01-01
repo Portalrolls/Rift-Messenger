@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -52,6 +53,11 @@ internal fun ServerPanel(
     var inviteLink by remember { mutableStateOf<String?>(null) }
     var showRoles by remember { mutableStateOf(false) }
     var showCreate by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    var settingsTag by remember { mutableStateOf(false) }
+    var confirmLeave by remember { mutableStateOf(false) }
+    var nickDialog by remember { mutableStateOf(false) }
+    var hideMuted by remember { mutableStateOf(false) }
     var pendingVoice by remember { mutableStateOf<String?>(null) }
     val voicePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         val id = pendingVoice; pendingVoice = null
@@ -101,11 +107,12 @@ internal fun ServerPanel(
             val pinned = state.pinnedChannels
             val cats = details.channels.categories.sortedBy { it.position }
             val groups: List<Pair<ChannelCategory?, List<Channel>>> = buildList {
-                val loose = channels.filter { it.categoryId == null || cats.none { c -> c.id == it.categoryId } }
-                val top = channels.filter { it.id in pinned }
+                val visible = if (hideMuted) channels.filter { it.id !in state.mutedChannels } else channels
+                val loose = visible.filter { it.categoryId == null || cats.none { c -> c.id == it.categoryId } }
+                val top = visible.filter { it.id in pinned }
                 if (top.isNotEmpty()) add(ChannelCategory("__pinned", "Закреплённые", -1) to top.sortedBy { it.position })
                 if (loose.isNotEmpty()) add(null to loose.filter { it.id !in pinned }.sortedWith(compareBy({ it.isVoice }, { it.position })))
-                cats.forEach { c -> add(c to channels.filter { it.categoryId == c.id && it.id !in pinned }.sortedWith(compareBy({ it.isVoice }, { it.position }))) }
+                cats.forEach { c -> add(c to visible.filter { it.categoryId == c.id && it.id !in pinned }.sortedWith(compareBy({ it.isVoice }, { it.position }))) }
             }
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 12.dp)) {
                 groups.forEach { (cat, list) ->
@@ -151,18 +158,51 @@ internal fun ServerPanel(
         })
     }
     if (serverMenu) {
+        val owner = isServerOwner(conversation, state.me)
+        val myTag = social?.tag
         ActionSheet(title = conversation.title, onDismiss = { serverMenu = false }, actions = buildList {
-            add(SheetAction("Пригласить людей", "newchatV2/addUserToGroup.svg") { viewModel.createInvite { inviteLink = it } })
-            add(SheetAction("Участники", "newchatV2/showUserOrChatUsers.svg") { onShowMembers() })
-            add(SheetAction("Пометить как прочитанное", "newchatV2/MenuIcons/markAsRead.svg") { viewModel.markRead(conversation.id) })
+            add(SheetAction("Пригласить на сервер", "newchatV2/addUserToGroup.svg") { viewModel.createInvite { inviteLink = it } })
+            if (owner) add(SheetAction("Тег сервера", "badges/discord/guilds/1.svg") { settingsTag = true; showSettings = true })
+            else if (myTag != null && social.tagUnlocked) add(SheetAction(myTag.name, myTag.iconUrl.removePrefix("file:///android_asset/mc/"), subtitle = "Поставить тег сервера себе") {
+                scope.launch { ServerAdmin.setGuildTag(conversation.id).onSuccess { Social.loadUser(state.me?.id ?: return@onSuccess) } }
+            })
             if (admin) {
-                add(SheetAction("Роли и права", "newchatV2/MenuIcons/settings.svg", dividerBefore = true) { viewModel.loadServerRoles(); showRoles = true })
+                add(SheetAction("Настройки сервера", "newchatV2/MenuIcons/settings.svg", dividerBefore = true) { settingsTag = false; showSettings = true })
                 add(SheetAction("Создать канал", "newchatV2/MenuIcons/addChannel.svg") { showCreate = true })
+                add(SheetAction("Создать категорию", "newchatV2/MenuIcons/addCategory.svg") { showCreate = true })
+            } else {
+                add(SheetAction("Участники", "newchatV2/showUserOrChatUsers.svg", dividerBefore = true) { settingsTag = false; showSettings = true })
             }
+            add(SheetAction((if (collapsed.isEmpty()) "✓ " else "") + "Показать все каналы", null, dividerBefore = true) { collapsed = emptySet() })
+            add(SheetAction("Параметры уведомлений", "newchatV2/MenuIcons/notify-options.svg", subtitle = "Все сообщения") { viewModel.markRead(conversation.id) })
+            add(SheetAction("Изменить никнейм", "newchatV2/MenuIcons/editNickname.svg") { nickDialog = true })
+            add(SheetAction((if (hideMuted) "✓ " else "") + "Скрыть заглушённые каналы", null) { hideMuted = !hideMuted })
+            add(SheetAction("Отметить как прочитанное", "newchatV2/MenuIcons/markAsRead.svg") { viewModel.markRead(conversation.id) })
+            if (!owner) add(SheetAction("Покинуть сервер", null, danger = true, dividerBefore = true) { confirmLeave = true })
+            add(SheetAction("Сообщить о нарушении", "newchatV2/MenuIcons/report.svg", danger = true, dividerBefore = owner) { viewModel.showError("Жалоба отправлена модераторам.") })
             add(SheetAction("Копировать ID сервера", "newchatV2/copyid.svg", dividerBefore = true) {
                 scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("id", conversation.id))) }
             })
         })
+    }
+    if (showSettings) androidx.compose.ui.window.Dialog(
+        onDismissRequest = { showSettings = false },
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        ServerSettingsScreen(conversation, state, viewModel, onClose = { showSettings = false }, startTag = settingsTag)
+    }
+    if (confirmLeave) ConfirmDialog("Покинуть сервер", "Вы покинете «${conversation.title ?: "сервер"}». Вернуться можно только по приглашению.", "Покинуть",
+        onConfirm = { confirmLeave = false; viewModel.leaveServer(conversation.id) }, onDismiss = { confirmLeave = false })
+    if (nickDialog) {
+        var nick by remember { mutableStateOf("") }
+        AlertDialog(onDismissRequest = { nickDialog = false }, containerColor = RiftPanel,
+            title = { Text("Изменить никнейм", color = RiftText, fontWeight = FontWeight.Bold) },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Никнейм виден только на этом сервере. Оставьте пустым, чтобы сбросить.", color = RiftMuted, fontSize = 13.sp)
+                FormField(nick, { nick = it }, placeholder = state.me?.shownName.orEmpty(), maxLength = 32)
+            } },
+            dismissButton = { TextButton(onClick = { nickDialog = false }) { Text("Отмена", color = RiftMuted) } },
+            confirmButton = { PillButton("Сохранить", primary = true) { nickDialog = false; viewModel.setServerNickname(conversation.id, nick.trim()) } })
     }
     inviteLink?.let { link ->
         AlertDialog(onDismissRequest = { inviteLink = null }, containerColor = RiftPanel,
@@ -206,10 +246,29 @@ private fun ChannelRow(
         if (channel.isVoice) {
             val inside = if (voiceHere) voice.participants.map { p -> people[p.userId] ?: MessengerUser(id = p.userId, username = p.username) } else channel.members
             inside.forEach { u ->
-                Row(Modifier.padding(start = 42.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    FaceAvatar(u, 20.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text(u.shownName, color = RiftMuted, fontSize = 13.sp, maxLines = 1)
+                val talking = voiceHere && u.id != null && u.id in voice.speaking
+                val part = if (voiceHere) voice.participants.firstOrNull { it.userId == u.id } else null
+                val live = voiceHere && u.id != null && u.id in voice.screenSharers
+                Row(Modifier.padding(start = 42.dp, top = 2.dp, bottom = 2.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    // Зелёная обводка, пока человек говорит (vc_speaking), как в MC-Messenger.
+                    Box(Modifier.size(24.dp).clip(RoundedCornerShape(6.dp))
+                        .border(2.dp, if (talking) RiftOnline else Color.Transparent, RoundedCornerShape(6.dp)).padding(2.dp)) {
+                        FaceAvatar(u, 20.dp)
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(u.shownName, color = if (talking) RiftText else RiftMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false))
+                    if (live) {
+                        Spacer(Modifier.width(6.dp))
+                        Text("В ЭФИРЕ", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(RiftDnd).padding(horizontal = 4.dp, vertical = 1.dp))
+                    }
+                    if (part?.muted == true || part?.serverMuted == true) {
+                        Spacer(Modifier.width(4.dp)); McIcon("icons/chats/voiceBar/mic_muted.svg", 13.dp, tint = RiftDnd)
+                    }
+                    if (part?.deafened == true) {
+                        Spacer(Modifier.width(2.dp)); McIcon("icons/chats/voiceBar/sound_muted.svg", 13.dp, tint = RiftDnd)
+                    }
                 }
             }
         }

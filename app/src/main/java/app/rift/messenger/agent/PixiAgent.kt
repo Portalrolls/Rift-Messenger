@@ -224,6 +224,7 @@ internal object PixiApi {
             val eu = model == "pixi-2.0-pro" || model == "pixi-2.0-ultra" || model == "pixi-2.1-flash"
             val req = Request.Builder().url(url("api/ai/chat/stream", eu)).auth()
                 .header("Accept", "text/event-stream")
+                .apply { if (eu) header("x-uc-direct", "1") }
                 .post(payload.toString().toRequestBody(json)).build()
             Edge.streamClient.newCall(req).execute().use { res ->
                 val type = res.header("Content-Type").orEmpty()
@@ -239,7 +240,8 @@ internal object PixiApi {
                             else -> o?.optString("error")?.ifBlank { null } ?: "Ошибка сервера: HTTP ${res.code}"
                         })
                     }
-                    return@use AgentMsg("assistant", o?.optString("reply").orEmpty(), reasoning = o?.optString("reasoning").orEmpty())
+                    val (t, r) = presentAnswer(o?.optString("reply").orEmpty(), o?.optString("reasoning").orEmpty())
+                    return@use AgentMsg("assistant", t.ifBlank { "Агент не ответил" }, reasoning = r)
                 }
                 val text = StringBuilder()
                 val think = StringBuilder()
@@ -255,18 +257,64 @@ internal object PixiApi {
                         "delta" -> {
                             text.append(ev.optString("text"))
                             think.append(ev.optString("reasoning"))
-                            onDelta(text.toString(), think.toString())
+                            val (t, r) = presentAnswer(text.toString(), think.toString())
+                            onDelta(t, r)
                         }
                         "done" -> done = ev
                         "error" -> failed = ev.optString("error", "Ошибка агента")
                     }
                 }
                 if (failed.isNotBlank()) error(failed)
-                val reply = done?.optString("reply")?.ifBlank { null } ?: text.toString()
-                AgentMsg("assistant", reply.ifBlank { "Пустой ответ" }, reasoning = (done?.optString("reasoning")?.ifBlank { null } ?: think.toString()).take(8000))
+                val live = stripTags(text.toString())
+                val final = stripTags(done?.optString("reply").orEmpty())
+                val settled = when {
+                    live.isBlank() -> final
+                    final.isBlank() || live.startsWith(final) -> live
+                    final.startsWith(live) -> final
+                    else -> live
+                }
+                val reason = listOf(done?.optString("reasoning").orEmpty(), think.toString()).maxByOrNull { it.length }.orEmpty()
+                val (t, r) = presentAnswer(settled, reason)
+                AgentMsg("assistant", t.ifBlank { "Агент не ответил. Попробуйте ещё раз." }, reasoning = r.take(8000))
             }
         }
     }
+}
+
+/** Убирает <think>…</think> и служебные теги инструментов из текста модели. */
+private fun stripTags(raw: String): String = raw
+    .replace(Regex("(?s)<think>.*?(</think>|$)"), "")
+    .replace(Regex("(?s)<tool_call>.*?(</tool_call>|$)"), "")
+    .replace(Regex("(?s)<\\|tool[^>]*\\|>"), "")
+    .trim()
+
+/**
+ * Как presentAnswer в MC-Messenger: MiniMax иногда кладёт русский ответ в рассуждения
+ * после английского плана, а reply приходит пустым. Достаём ответ оттуда.
+ */
+internal fun presentAnswer(reply: String, reasoning: String): Pair<String, String> {
+    val thinkInside = Regex("(?s)<think>(.*?)(</think>|$)").findAll(reply).joinToString("\n") { it.groupValues[1].trim() }
+    var text = stripTags(reply)
+    var thought = listOf(reasoning.trim(), thinkInside).filter { it.isNotBlank() }.joinToString("\n\n")
+    val cyr = Regex("[А-Яа-яЁё]")
+    if (text.isBlank() && thought.isNotBlank()) {
+        val at = cyr.find(thought)?.range?.first ?: -1
+        if (at > 0) {
+            val lineAt = thought.lastIndexOf('\n', at)
+            text = thought.substring(lineAt + 1).trim()
+            thought = thought.substring(0, maxOf(0, lineAt)).trim()
+        } else if (at == 0) { text = thought; thought = "" }
+    } else if (text.isNotBlank() && !cyr.containsMatchIn(text.lineSequence().firstOrNull().orEmpty())) {
+        // Английский план в начале ответа переносим в рассуждения.
+        val lines = text.lines()
+        val first = lines.indexOfFirst { cyr.containsMatchIn(it) }
+        if (first > 0) {
+            thought = (thought + "\n\n" + lines.take(first).joinToString("\n")).trim()
+            text = lines.drop(first).joinToString("\n").trim()
+        }
+    }
+    if (text.length > 40 && thought.contains(text)) thought = thought.replace(text, "").trim()
+    return text to thought
 }
 
 /* ---------------------------- Голова агента ---------------------------- */

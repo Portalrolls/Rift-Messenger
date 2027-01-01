@@ -10,6 +10,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.rift.messenger.auth.MinecraftAuthService
 import app.rift.messenger.data.Social
+import app.rift.messenger.data.ServerAdmin
 import app.rift.messenger.data.ApiFactory
 import app.rift.messenger.data.AttachmentUpload
 import app.rift.messenger.data.Conversation
@@ -242,7 +243,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Найти профиль пользователя для всплывающей карточки (без перехода). */
     suspend fun fetchProfile(userId: String): MessengerUser? =
-        repository.loadProfile(userId).getOrNull()?.also { remember(listOf(it)) } ?: _state.value.people[userId]
+        repository.loadProfile(userId).getOrNull()?.let { remember(listOf(it)); _state.value.people[userId] ?: it } ?: _state.value.people[userId]
 
     fun searchUsers(query: String, onResult: (List<MessengerUser>) -> Unit) {
         viewModelScope.launch { onResult(repository.searchUsers(query).getOrNull().orEmpty()) }
@@ -938,6 +939,63 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Создание своего сервера, как «Создайте свой сервер» в MC-Messenger. */
+    fun createServer(title: String, description: String, image: android.net.Uri?) {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, error = null)
+            val avatar = image?.let { ServerAdmin.imageDataUrl(getApplication(), it, 512) }
+            ServerAdmin.create(title, description, avatar)
+                .onSuccess { id ->
+                    repository.loadConversations().onSuccess { list ->
+                        _state.value = _state.value.copy(conversations = list)
+                        list.firstOrNull { it.id == id }?.let { openConversation(it) }
+                    }
+                }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+            _state.value = _state.value.copy(busy = false)
+        }
+    }
+
+    /** Перечитать сервер после правки настроек: название, значок, обложка. */
+    fun reloadServer(id: String) {
+        viewModelScope.launch {
+            Social.loadServer(id)
+            repository.loadConversations().onSuccess { list ->
+                val fresh = list.firstOrNull { it.id == id }
+                val active = _state.value.activeConversation
+                _state.value = _state.value.copy(
+                    conversations = list,
+                    activeConversation = if (active?.id == id && fresh != null) fresh else active,
+                    serverDetails = _state.value.serverDetails?.let { d -> if (d.conversation.id == id && fresh != null) d.copy(conversation = fresh) else d }
+                )
+            }
+        }
+    }
+
+    fun leaveServer(id: String) {
+        val meId = _state.value.me?.id ?: return
+        viewModelScope.launch {
+            ServerAdmin.leave(id, meId)
+                .onSuccess { if (_state.value.activeConversation?.id == id) closeConversation(); refreshAll() }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+        }
+    }
+
+    fun deleteServer(id: String) {
+        viewModelScope.launch {
+            ServerAdmin.delete(id)
+                .onSuccess { if (_state.value.activeConversation?.id == id) closeConversation(); refreshAll() }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+        }
+    }
+
+    fun setServerNickname(id: String, nickname: String) {
+        val meId = _state.value.me?.id ?: return
+        viewModelScope.launch {
+            ServerAdmin.setNickname(id, meId, nickname).onFailure { _state.value = _state.value.copy(error = it.message) }
+        }
+    }
+
     fun joinInvite(token: String) {
         val code = token.trim().substringAfterLast('/').substringBefore('?')
         if (code.isBlank()) {
@@ -1196,6 +1254,21 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { voiceManager.toggleMute() }
     }
 
+    fun startScreenShare(permission: android.content.Intent) {
+        viewModelScope.launch { voiceManager.startScreenShare(permission) }
+    }
+
+    fun stopScreenShare() {
+        viewModelScope.launch { voiceManager.stopScreenShare() }
+    }
+
+    /** Видео показа экрана от участника и EGL-контекст для отрисовки. */
+    fun remoteScreen(userId: String): org.webrtc.VideoTrack? =
+        if (voiceManagerDelegate.isInitialized()) voiceManager.remoteVideo[userId] else null
+
+    val screenEgl: org.webrtc.EglBase.Context?
+        get() = if (voiceManagerDelegate.isInitialized()) voiceManager.eglContext else null
+
     fun toggleVoiceSpeaker() {
         voiceManager.toggleSpeaker()
     }
@@ -1215,10 +1288,13 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openProfile(userId: String) {
         viewModelScope.launch {
+            val cached = _state.value.people[userId]
+            if (cached != null) _state.value = _state.value.copy(profile = cached)
             repository.loadProfile(userId).onSuccess {
-                _state.value = _state.value.copy(profile = it)
+                remember(listOf(it))
+                _state.value = _state.value.copy(profile = _state.value.people[userId] ?: it)
             }.onFailure {
-                _state.value = _state.value.copy(error = it.message)
+                if (cached == null) _state.value = _state.value.copy(profile = MessengerUser(id = userId))
             }
         }
     }

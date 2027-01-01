@@ -482,8 +482,11 @@ class MessengerRepository(
 
     suspend fun loadProfile(userId: String): Result<MessengerUser> = apiCall {
         val root = requireJsonObject(api.getUserProfile(userId))
-        val user = root.get("user") ?: root
-        Parse.user(user) ?: error("Пустой профиль")
+        // Ответ бывает {user}, {data:{user}} или {data:{...}} — как dataOf() в MC-Messenger.
+        val data = root.get("data")?.takeIf { it.isJsonObject }?.asJsonObject ?: root
+        val user = (data.get("user") ?: data.get("profile") ?: data)
+        val parsed = Parse.user(user) ?: error("Пустой профиль")
+        if (parsed.id.isNullOrBlank()) parsed.copy(id = userId) else parsed
     }
 
     suspend fun loadServerDetails(conversationId: String): Result<ServerDetails> = apiCall {

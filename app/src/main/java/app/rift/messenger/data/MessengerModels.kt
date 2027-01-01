@@ -296,5 +296,11 @@ data class MessengerVoiceUiState(
     val speakerphone: Boolean = true,
     val connectedPeers: Int = 0,
     val participants: List<VoiceParticipant> = emptyList(),
+    /** Кто сейчас говорит (vc_speaking), включая меня. */
+    val speaking: Set<String> = emptySet(),
+    /** Я показываю экран в голосовой комнате. */
+    val sharingScreen: Boolean = false,
+    /** Кто показывает экран (vc_screen_start / vc_screen_stop). */
+    val screenSharers: Set<String> = emptySet(),
     val error: String? = null
 )

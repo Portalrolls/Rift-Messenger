@@ -182,7 +182,9 @@ internal fun ChatView(
             RiftVoiceControlsPanel(
                 state = state.voice, me = me,
                 people = state.people.mapKeys { it.key as String? },
-                onMute = viewModel::toggleVoiceMute, onSpeaker = viewModel::toggleVoiceSpeaker, onHangup = viewModel::hangupVoiceCall
+                onMute = viewModel::toggleVoiceMute, onSpeaker = viewModel::toggleVoiceSpeaker, onHangup = viewModel::hangupVoiceCall,
+                onScreenStart = viewModel::startScreenShare, onScreenStop = viewModel::stopScreenShare,
+                videoFor = viewModel::remoteScreen, egl = viewModel.screenEgl
             )
         }
 
@@ -391,7 +393,11 @@ private fun MessageItem(
 ) {
     val sender = state.person(message.senderId) ?: MessengerUser(id = message.senderId, username = message.senderUsername)
     val name = state.nameOf(message.senderId, message.senderUsername)
-    val body = message.body.orEmpty()
+    // Сайт требует непустой body: при отправке файла туда кладётся имя файла — его не показываем.
+    val body = message.body.orEmpty().let { b ->
+        val att = message.attachment
+        if (att != null && (b.trim() == att.name?.trim() || (att.isImage && Regex("^[^\\s/]+\\.(png|jpe?g|gif|webp|bmp|heic)$", RegexOption.IGNORE_CASE).matches(b.trim())))) "" else b
+    }
     val mentioned = !message.deleted && (body.contains("@everyone") || body.contains("@here") ||
         myNames.any { body.contains("@$it", ignoreCase = true) } || (message.replyTo?.senderId != null && message.replyTo.senderId == state.me?.id))
     val roleColor = remember(sender.roleIds, state.serverRoles) {
@@ -482,7 +488,7 @@ private fun AttachmentView(message: MessengerMessage, a: MessageAttachment, onOp
     val uri = LocalUriHandler.current
     Column(Modifier.padding(top = 6.dp)) {
         if (a.isImage) {
-            AsyncImage(url, a.name ?: "Изображение",
+            AsyncImage(url, "Изображение",
                 Modifier.widthIn(max = 300.dp).heightIn(max = 300.dp).clip(RoundedCornerShape(8.dp)).background(RiftPanel).clickable { onOpenImage(url) },
                 contentScale = ContentScale.Fit)
         } else {

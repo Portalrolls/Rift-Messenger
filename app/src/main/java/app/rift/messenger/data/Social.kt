@@ -50,6 +50,8 @@ data class ServerSocial(
     val boostCollectEnabled: Boolean = false,
     val boostWidgetVisible: Boolean = false,
     val isPublic: Boolean = false,
+    val community: Boolean = false,
+    val tags: List<String> = emptyList(),
     val tag: GuildTag? = null,
     val badges: List<Badge> = emptyList()
 ) {
@@ -113,9 +115,9 @@ object Social {
         return GuildTag(name, o.str("icon"), o.str("iconAsset"), o.str("color"), o.str("serverId"), o.str("serverName"))
     }
 
-    private fun server(e: JsonElement?): ServerSocial? {
-        val o = e.obj() ?: return null
-        val id = o.str("id") ?: return null
+    private fun server(e: JsonElement?, fallbackId: String? = null): ServerSocial? {
+        val o = unwrap(e, "server").obj() ?: return null
+        val id = o.str("id", "conversationId") ?: fallbackId ?: return null
         return ServerSocial(
             id = id,
             name = o.str("name"),
@@ -129,14 +131,22 @@ object Social {
             boostCollectEnabled = o.bool("boostCollectEnabled") ?: false,
             boostWidgetVisible = o.bool("boostWidgetVisible") ?: false,
             isPublic = o.bool("public") ?: false,
+            community = o.bool("community") ?: false,
+            tags = o.get("tags").arr()?.mapNotNull { t -> t.takeIf { it.isJsonPrimitive }?.asString } ?: emptyList(),
             tag = tag(o.get("tag")),
             badges = badges(o.get("badges"))
         )
     }
 
-    private fun user(e: JsonElement?): UserSocial? {
-        val o = e.obj() ?: return null
-        val id = o.str("id") ?: return null
+    private fun unwrap(e: JsonElement?, key: String): JsonElement? {
+        val o = e.obj() ?: return e
+        val d = o.get("data").obj() ?: o
+        return d.get(key)?.takeIf { it.isJsonObject } ?: d
+    }
+
+    private fun user(e: JsonElement?, fallbackId: String? = null): UserSocial? {
+        val o = unwrap(e, "user").obj() ?: return null
+        val id = o.str("id", "userId") ?: fallbackId ?: return null
         val links = o.get("links").obj()?.entrySet()?.mapNotNull { (k, v) ->
             if (v.isJsonPrimitive && v.asString.isNotBlank()) k to v.asString else null
         }?.toMap().orEmpty()
@@ -166,13 +176,13 @@ object Social {
     }
 
     suspend fun loadUser(id: String): UserSocial? {
-        val card = user(get("/users/" + java.net.URLEncoder.encode(id, "UTF-8") + "/social")) ?: return _users.value[id]
+        val card = user(get("/users/" + java.net.URLEncoder.encode(id, "UTF-8") + "/social"), id) ?: return _users.value[id]
         _users.value = _users.value + (card.id to card) + (id to card)
         return card
     }
 
     suspend fun loadServer(id: String): ServerSocial? {
-        val card = server(get("/conversations/" + java.net.URLEncoder.encode(id, "UTF-8") + "/social")) ?: return _servers.value[id]
+        val card = server(get("/conversations/" + java.net.URLEncoder.encode(id, "UTF-8") + "/social"), id) ?: return _servers.value[id]
         _servers.value = _servers.value + (id to card)
         return card
     }
@@ -204,12 +214,12 @@ object Social {
     internal val jsonType = "application/json; charset=utf-8".toMediaType()
 
     /** POST/PATCH с JSON-телом в /api/messenger; возвращает разобранный ответ или ошибку. */
-    suspend fun send(method: String, route: String, body: String): Result<JsonElement?> = withContext(Dispatchers.IO) {
+    suspend fun send(method: String, route: String, body: String?): Result<JsonElement?> = withContext(Dispatchers.IO) {
         runCatching {
             val token = TokenVault.currentToken() ?: error("Нет сессии мессенджера")
             val request = Request.Builder().url(Edge.base + "api/messenger" + route)
                 .header("Authorization", "Bearer $token")
-                .method(method, body.toRequestBody(jsonType)).build()
+                .method(method, body?.toRequestBody(jsonType) ?: if (method == "GET") null else "".toRequestBody(jsonType)).build()
             Edge.client.newCall(request).execute().use { r ->
                 val text = r.body?.string().orEmpty()
                 check(r.isSuccessful) { errorText(text) ?: ("HTTP " + r.code) }

@@ -80,7 +80,7 @@ private data class Suggestion(val user: MessengerUser, val followers: Int)
 private fun JSONObject.text(key: String) = if (isNull(key)) "" else optString(key)
 
 private fun JSONObject.objects(key: String): List<JSONObject> {
-    val array = optJSONArray(key) ?: return emptyList()
+    val array = optJSONArray(key) ?: optJSONObject("data")?.optJSONArray(key) ?: return emptyList()
     return (0 until array.length()).mapNotNull { array.optJSONObject(it) }
 }
 
@@ -463,6 +463,7 @@ internal fun UserPosts(userId: String, onOpenProfile: ((String) -> Unit)? = null
     LaunchedEffect(userId) {
         posts = runCatching {
             call(context, "api/messenger/social/users/${java.net.URLEncoder.encode(userId, "UTF-8")}/posts?limit=30").objects("posts").map(::parsePost)
+                .ifEmpty { loadFeed(context).posts.filter { it.authorId == userId } }
         }.recoverCatching { loadFeed(context).posts.filter { it.authorId == userId } }.getOrDefault(emptyList())
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

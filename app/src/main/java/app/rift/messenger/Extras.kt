@@ -145,3 +145,6 @@ private fun ColorPicker(close: () -> Unit) {
         dismissButton = { TextButton(close) { Text("Отмена") } }
     )
 }
+
+@Composable
+internal fun AccentPicker(close: () -> Unit) = ColorPicker(close)

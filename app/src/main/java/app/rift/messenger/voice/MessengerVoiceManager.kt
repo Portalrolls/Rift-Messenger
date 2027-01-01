@@ -13,7 +13,17 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import android.content.Intent
+import android.media.projection.MediaProjection
 import org.webrtc.AudioSource
+import org.webrtc.DefaultVideoDecoderFactory
+import org.webrtc.DefaultVideoEncoderFactory
+import org.webrtc.EglBase
+import org.webrtc.RtpSender
+import org.webrtc.ScreenCapturerAndroid
+import org.webrtc.SurfaceTextureHelper
+import org.webrtc.VideoSource
+import org.webrtc.VideoTrack
 import org.webrtc.AudioTrack
 import org.webrtc.IceCandidate
 import org.webrtc.audio.JavaAudioDeviceModule
@@ -93,12 +103,16 @@ class MessengerVoiceManager(
                     .createInitializationOptions()
             )
             val adm = JavaAudioDeviceModule.builder(appContext)
+                .setSamplesReadyCallback { samples -> onMicSamples(samples.data) }
                 .setUseHardwareAcousticEchoCanceler(true)
                 .setUseHardwareNoiseSuppressor(true)
                 .createAudioDeviceModule()
             audioModule = adm
+            val egl = eglBase ?: EglBase.create().also { eglBase = it }
             factory = PeerConnectionFactory.builder()
                 .setAudioDeviceModule(adm)
+                .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
+                .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
                 .createPeerConnectionFactory()
         }
 
@@ -110,6 +124,129 @@ class MessengerVoiceManager(
 
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
         applyAudioRoute()
+    }
+
+    // ===== Демонстрация экрана (publishScreen в rtc.ts MC-Messenger) =====
+    private var eglBase: EglBase? = null
+    private var screenCapturer: ScreenCapturerAndroid? = null
+    private var screenSource: VideoSource? = null
+    private var screenHelper: SurfaceTextureHelper? = null
+    private var screenTrack: VideoTrack? = null
+    private val screenSenders = ConcurrentHashMap<String, RtpSender>()
+    /** Видео от других участников (их показ экрана). */
+    val remoteVideo = ConcurrentHashMap<String, VideoTrack>()
+    val eglContext: EglBase.Context? get() = eglBase?.eglBaseContext
+
+    /** Новый оффер всем в комнате после добавления или снятия видеодорожки. */
+    private suspend fun renegotiateAll() {
+        val channel = voiceChannelId ?: return
+        peerConnections.forEach { (uid, pc) ->
+            runCatching {
+                val offer = createOffer(pc)
+                setLocal(pc, offer)
+                sendSignal("vc_offer", uid, sdp = offer, channelId = channel)
+            }
+        }
+    }
+
+    suspend fun startScreenShare(permission: Intent) {
+        if (voiceChannelId == null) { publish("Демонстрация доступна в голосовом канале"); return }
+        if (screenTrack != null) return
+        runCatching {
+            ensureFactory()
+            ScreenShareService.start(appContext)
+            // MediaProjection можно получить только после старта foreground-сервиса.
+            var waited = 0
+            while (!ScreenShareService.running && waited < 2000) { kotlinx.coroutines.delay(50); waited += 50 }
+            val f = factory ?: error("WebRTC не инициализирован.")
+            val egl = eglBase ?: error("Нет EGL")
+            val capturer = ScreenCapturerAndroid(permission, object : MediaProjection.Callback() {
+                override fun onStop() { scope.launch { stopScreenShare() } }
+            })
+            val source = f.createVideoSource(true)
+            val helper = SurfaceTextureHelper.create("rift-screen", egl.eglBaseContext)
+            capturer.initialize(helper, appContext, source.capturerObserver)
+            val dm = appContext.resources.displayMetrics
+            val scale = minOf(1f, 1280f / maxOf(dm.widthPixels, dm.heightPixels))
+            capturer.startCapture((dm.widthPixels * scale).toInt() / 2 * 2, (dm.heightPixels * scale).toInt() / 2 * 2, 15)
+            val track = f.createVideoTrack("rift-screen", source)
+            screenCapturer = capturer; screenSource = source; screenHelper = helper; screenTrack = track
+            peerConnections.forEach { (uid, pc) -> screenSenders[uid] = pc.addTrack(track, listOf("rift-screen")) }
+            renegotiateAll()
+            announceScreen(true)
+        }.onFailure {
+            releaseScreen()
+            publish(it.message ?: "Не удалось начать показ экрана")
+        }
+    }
+
+    suspend fun stopScreenShare() {
+        if (screenTrack == null) return
+        screenSenders.forEach { (uid, sender) -> runCatching { peerConnections[uid]?.removeTrack(sender) } }
+        screenSenders.clear()
+        releaseScreen()
+        runCatching { renegotiateAll() }
+        runCatching { announceScreen(false) }
+    }
+
+    private fun releaseScreen() {
+        runCatching { screenCapturer?.stopCapture() }
+        runCatching { screenCapturer?.dispose() }
+        screenCapturer = null
+        runCatching { screenTrack?.dispose() }
+        screenTrack = null
+        runCatching { screenSource?.dispose() }
+        screenSource = null
+        runCatching { screenHelper?.dispose() }
+        screenHelper = null
+        screenSenders.clear()
+        ScreenShareService.stop(appContext)
+    }
+
+    // ===== Детектор речи (как startVad в rtc.ts MC-Messenger) =====
+    @Volatile private var vadSpeaking = false
+    @Volatile private var vadLoudAt = 0L
+
+    /** PCM16 с микрофона: громкость выше порога — говорю, тишина 400 мс — замолчал. */
+    private fun onMicSamples(data: ByteArray) {
+        if (voiceChannelId == null) return
+        var sum = 0.0
+        var i = 0
+        while (i + 1 < data.size) {
+            val v = ((data[i + 1].toInt() shl 8) or (data[i].toInt() and 0xFF)).toShort().toDouble()
+            sum += v * v
+            i += 2
+        }
+        val rms = kotlin.math.sqrt(sum / maxOf(1, data.size / 2))
+        val now = System.currentTimeMillis()
+        val loud = !muted && rms > 900.0
+        if (loud) vadLoudAt = now
+        val next = if (loud) true else vadSpeaking && now - vadLoudAt < 400
+        if (next != vadSpeaking) {
+            vadSpeaking = next
+            scope.launch { setMySpeaking(next) }
+        }
+    }
+
+    private suspend fun setMySpeaking(on: Boolean) {
+        val me = myUserId.takeIf { it.isNotBlank() } ?: return
+        val channel = voiceChannelId ?: return
+        state = state.copy(speaking = if (on) state.speaking + me else state.speaking - me)
+        publish()
+        state.participants.map { it.userId }.filter { it != me }.forEach { to ->
+            runCatching { sendSignal("vc_speaking", to, channelId = channel, extra = mapOf("speaking" to on)) }
+        }
+    }
+
+    /** Сообщаем комнате о показе экрана (vc_screen_start / vc_screen_stop). */
+    suspend fun announceScreen(on: Boolean) {
+        val me = myUserId.takeIf { it.isNotBlank() } ?: return
+        val channel = voiceChannelId ?: return
+        state = state.copy(sharingScreen = on, screenSharers = if (on) state.screenSharers + me else state.screenSharers - me)
+        publish()
+        state.participants.map { it.userId }.filter { it != me }.forEach { to ->
+            runCatching { sendSignal(if (on) "vc_screen_start" else "vc_screen_stop", to, channelId = channel) }
+        }
     }
 
     private fun applyAudioRoute() {
@@ -171,6 +308,11 @@ class MessengerVoiceManager(
             override fun onRenegotiationNeeded() = Unit
             override fun onAddTrack(receiver: RtpReceiver, mediaStreams: Array<MediaStream>) {
                 (receiver.track() as? AudioTrack)?.setEnabled(true)
+                (receiver.track() as? VideoTrack)?.let { video ->
+                    video.setEnabled(true)
+                    remoteVideo[remoteId] = video
+                    scope.launch { publish() }
+                }
             }
         }
 
@@ -178,6 +320,7 @@ class MessengerVoiceManager(
             ?: error("Не удалось создать PeerConnection.")
         val track = localTrack ?: error("Микрофон не инициализирован.")
         connection.addTrack(track, listOf("rift-audio"))
+        screenTrack?.let { screenSenders[remoteId] = connection.addTrack(it, listOf("rift-screen")) }
         peerConnections[remoteId] = connection
         return connection
     }
@@ -280,7 +423,8 @@ class MessengerVoiceManager(
         toUserId: String,
         sdp: SessionDescription? = null,
         candidate: IceCandidate? = null,
-        channelId: String? = voiceChannelId
+        channelId: String? = voiceChannelId,
+        extra: Map<String, Any?> = emptyMap()
     ) {
         val conv = conversationId ?: error("Не найдена беседа для сигнала.")
         val body = mutableMapOf<String, Any?>(
@@ -288,6 +432,7 @@ class MessengerVoiceManager(
             "toUserId" to toUserId,
             "channelId" to channelId
         )
+        body.putAll(extra)
         if (sdp != null) {
             body["sdp"] = mapOf("type" to sdp.type.name.lowercase(), "sdp" to sdp.description)
         }
@@ -438,6 +583,21 @@ class MessengerVoiceManager(
         val incomingChannel = payload.get("channelId")?.takeIf { it.isJsonPrimitive }?.asString
 
         when (type) {
+            "vc_speaking" -> {
+                if (incomingChannel != voiceChannelId || from == myUserId) return
+                val on = payload.get("speaking")?.takeIf { it.isJsonPrimitive }?.asBoolean == true
+                state = state.copy(speaking = if (on) state.speaking + from else state.speaking - from)
+                publish()
+                return
+            }
+            "vc_screen_start", "vc_screen_stop" -> {
+                if (incomingChannel != voiceChannelId || from == myUserId) return
+                val on = type == "vc_screen_start"
+                if (!on) remoteVideo.remove(from)
+                state = state.copy(screenSharers = if (on) state.screenSharers + from else state.screenSharers - from)
+                publish()
+                return
+            }
             "call_ring" -> {
                 if (state.phase != "idle") {
                     val conv = incomingConversation ?: return
@@ -607,6 +767,9 @@ class MessengerVoiceManager(
     }
 
     private fun reset(error: String? = null) {
+        vadSpeaking = false
+        releaseScreen()
+        remoteVideo.clear()
         closePeerConnections()
         localTrack?.setEnabled(false)
         localTrack?.dispose()

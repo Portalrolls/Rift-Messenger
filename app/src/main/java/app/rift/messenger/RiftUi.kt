@@ -103,8 +103,8 @@ internal fun McIcon(path: String, size: Dp, modifier: Modifier = Modifier, tint:
 internal fun presenceColor(user: MessengerUser?): Color = when {
     user == null -> RiftFaint
     !user.isOnline -> RiftFaint
-    user.presenceStatus == "idle" || user.presenceStatus == "away" -> RiftIdle
-    user.presenceStatus == "dnd" || user.presenceStatus == "busy" -> RiftDnd
+    user.presenceStatus == "idle" || user.presenceStatus == "away" || user.presenceStatus == "busy" -> RiftIdle
+    user.presenceStatus == "dnd" -> RiftDnd
     else -> RiftOnline
 }
 
@@ -112,8 +112,9 @@ internal fun presenceLabel(user: MessengerUser?): String = when {
     user == null -> "Не в сети"
     user.isBot -> "В сети"
     !user.isOnline -> "Не в сети"
+    user.presenceStatus == "busy" -> "Спит"
     user.presenceStatus == "idle" || user.presenceStatus == "away" -> "Отошёл"
-    user.presenceStatus == "dnd" || user.presenceStatus == "busy" -> "Не беспокоить"
+    user.presenceStatus == "dnd" -> "Не беспокоить"
     else -> "В сети"
 }
 

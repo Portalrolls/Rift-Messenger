@@ -41,8 +41,17 @@ internal fun HomeScreen(
     onOpenProfile: (String) -> Unit,
     onShowMembers: () -> Unit,
     onOpenAgent: () -> Unit,
+    onOpenNews: () -> Unit = {},
 ) {
     val active = state.activeConversation?.takeIf { it.isServer }
+    var createDialog by remember { mutableStateOf(false) }
+    var joinDialog by remember { mutableStateOf(false) }
+    if (createDialog) CreateServerDialog(
+        defaultName = "Сервер " + (state.me?.shownName ?: ""),
+        onCreate = { t, d, img -> createDialog = false; viewModel.createServer(t, d, img) },
+        onJoinInstead = { createDialog = false; joinDialog = true },
+        onDismiss = { createDialog = false })
+    if (joinDialog) JoinServerDialog(onJoin = { joinDialog = false; viewModel.joinInvite(it) }, onDismiss = { joinDialog = false })
     Row(Modifier.fillMaxSize()) {
         ServerRail(
             state = state,
@@ -53,7 +62,9 @@ internal fun HomeScreen(
             onServer = { conv -> if (active?.id != conv.id) viewModel.openConversation(conv) },
             onDiscover = { if (active != null) viewModel.closeConversation(); onPage(HomePage.DISCOVER) },
             onAgent = onOpenAgent,
-            onJoin = { onPage(HomePage.INVITES); if (active != null) viewModel.closeConversation() },
+            onJoin = { joinDialog = true },
+            onCreate = { createDialog = true },
+            onNews = onOpenNews,
         )
         Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(topStart = 12.dp)).background(RiftPanel)) {
             if (active != null) ServerPanel(state, viewModel, onOpenChannel = onOpenChannel, onShowMembers = onShowMembers, modifier = Modifier.fillMaxSize())
@@ -82,8 +93,11 @@ private fun ServerRail(
     onDiscover: () -> Unit,
     onAgent: () -> Unit,
     onJoin: () -> Unit,
+    onCreate: () -> Unit,
+    onNews: () -> Unit,
 ) {
     val servers = state.conversations.filter { it.isServer }
+    val social by Social.servers.collectAsState()
     val dmUnread = state.conversations.filter { it.isDirect || !it.isServer }.sumOf { it.unreadCount }
     Column(
         Modifier.width(68.dp).fillMaxHeight().background(RiftBg).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
@@ -97,7 +111,7 @@ private fun ServerRail(
         HorizontalDivider(Modifier.width(30.dp).padding(vertical = 6.dp), color = RiftPanelRaised, thickness = 2.dp)
         servers.forEach { conv ->
             RailItem(selected = conv.id == selectedServer, badge = conv.mentionCount, dot = conv.unreadCount > 0, onClick = { onServer(conv) }) {
-                val url = resolveMessengerAssetUrl(conv.avatarUrl)
+                val url = resolveMessengerAssetUrl(conv.avatarUrl ?: social[conv.id]?.avatarUrl)
                 if (url.isNotBlank()) AsyncImage(url, conv.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 else Box(Modifier.fillMaxSize().background(RiftPanelRaised), contentAlignment = Alignment.Center) {
                     Text(conv.title.orEmpty().split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1) }.uppercase().ifBlank { "#" },
@@ -105,14 +119,26 @@ private fun ServerRail(
                 }
             }
         }
-        RailItem(selected = discoverSelected, onClick = onDiscover) {
-            Box(Modifier.fillMaxSize().background(if (discoverSelected) RiftOnline else RiftPanelRaised), contentAlignment = Alignment.Center) {
-                McIcon("newchatV2/ExploreServers.svg", 22.dp, tint = if (discoverSelected) Color.White else RiftOnline, description = "Путешествие")
-            }
-        }
+        // Порядок как в rail.ts MC-Messenger: вход по приглашению, свой сервер, «Путешествие».
         RailItem(selected = false, onClick = onJoin) {
             Box(Modifier.fillMaxSize().background(RiftPanelRaised), contentAlignment = Alignment.Center) {
-                McIcon("newchatV2/NewServer.svg", 22.dp, tint = RiftOnline, description = "Присоединиться к серверу")
+                McIcon("newchatV2/join-server.svg", 22.dp, tint = null, description = "Присоединиться к серверу")
+            }
+        }
+        RailItem(selected = false, onClick = onCreate) {
+            Box(Modifier.fillMaxSize().background(RiftPanelRaised), contentAlignment = Alignment.Center) {
+                McIcon("newchatV2/new-server.svg", 22.dp, tint = RiftOnline, description = "Создать сервер")
+            }
+        }
+        RailItem(selected = discoverSelected, onClick = onDiscover) {
+            Box(Modifier.fillMaxSize().background(if (discoverSelected) RiftOnline else RiftPanelRaised), contentAlignment = Alignment.Center) {
+                McIcon("newchatV2/explore-servers.svg", 22.dp, tint = if (discoverSelected) Color.White else RiftOnline, description = "Путешествие")
+            }
+        }
+        HorizontalDivider(Modifier.width(30.dp).padding(vertical = 6.dp), color = RiftPanelRaised, thickness = 2.dp)
+        RailItem(selected = false, onClick = onNews) {
+            Box(Modifier.fillMaxSize().background(RiftPanelRaised), contentAlignment = Alignment.Center) {
+                McIcon("tabs/news.svg", 22.dp, tint = RiftText, description = "Новости")
             }
         }
         RailItem(selected = false, onClick = onAgent) {
@@ -412,23 +438,66 @@ private fun DiscoverPage(state: RiftUiState, viewModel: RiftViewModel, onOpen: (
 internal fun UserBar(state: RiftUiState, viewModel: RiftViewModel, onOpenProfile: (String) -> Unit, onSettings: () -> Unit) {
     val me = state.me ?: return
     var menu by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().background(RiftBg).padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).pressable(onClick = { menu = true }, onLongClick = { me.id?.let(onOpenProfile) }).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            FaceAvatar(me, 32.dp, showStatus = true)
+    val inVoice = state.voice.phase != "idle"
+    val invisible = me.presenceStatus == "offline"
+    Row(Modifier.fillMaxWidth().background(RiftBg).navigationBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).pressable(onClick = { menu = true }, onLongClick = { me.id?.let(onOpenProfile) }).padding(4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            FaceAvatar(me, 34.dp, showStatus = true)
             Spacer(Modifier.width(8.dp))
             Column {
-                Text(me.shownName, color = RiftText, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                Text(presenceLabel(me), color = RiftMuted, fontSize = 11.sp, maxLines = 1)
+                Text(me.shownName, color = RiftText, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (invisible) "Невидимый" else presenceLabel(me), color = RiftMuted, fontSize = 11.sp, maxLines = 1)
             }
         }
-        IconButton(onClick = onSettings) { McIcon("icons/chats/groupControls/settings.svg", 18.dp, tint = RiftMuted, description = "Настройки") }
+        IconButton(onClick = { if (inVoice) viewModel.toggleVoiceMute() }, modifier = Modifier.size(36.dp)) {
+            McIcon(if (inVoice && state.voice.muted) "icons/chats/voiceBar/mic_muted.svg" else "icons/chats/voiceBar/mic.svg", 18.dp,
+                tint = if (inVoice && state.voice.muted) RiftDnd else RiftMuted, description = "Микрофон")
+        }
+        IconButton(onClick = { if (inVoice) viewModel.toggleVoiceSpeaker() }, modifier = Modifier.size(36.dp)) {
+            McIcon(if (inVoice && !state.voice.speakerphone) "icons/chats/voiceBar/sound_muted.svg" else "icons/chats/voiceBar/sound.svg", 18.dp,
+                tint = RiftMuted, description = "Звук")
+        }
+        IconButton(onClick = onSettings, modifier = Modifier.size(36.dp)) {
+            McIcon("icons/chats/groupControls/settings.svg", 18.dp, tint = RiftMuted, description = "Настройки")
+        }
     }
-    if (menu) ActionSheet(title = me.shownName, onDismiss = { menu = false }, actions = listOf(
-        SheetAction("Мой профиль", "newchatV2/showUserOrChatUsers.svg") { me.id?.let(onOpenProfile) },
-        SheetAction("В сети", dividerBefore = true) { viewModel.setPresence("online") },
-        SheetAction("Занят") { viewModel.setPresence("busy") },
-        SheetAction("Не беспокоить") { viewModel.setPresence("dnd") },
-        SheetAction("Невидимый") { viewModel.setPresence("offline") },
-    ))
+    if (menu) StatusSheet(me, onProfile = { menu = false; me.id?.let(onOpenProfile) }, onPick = { menu = false; viewModel.setPresence(it) }, onDismiss = { menu = false })
+}
+
+/** Выбор статуса как в MC-Messenger: В сети, Спит, Не беспокоить, Невидимый. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun StatusSheet(me: MessengerUser, onProfile: () -> Unit, onPick: (String) -> Unit, onDismiss: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = RiftPanel, dragHandle = null, contentWindowInsets = { WindowInsets.navigationBars }) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+            Row(Modifier.fillMaxWidth().clickable(onClick = onProfile).padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                FaceAvatar(me, 40.dp, showStatus = true)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(me.shownName, color = RiftText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text("Открыть профиль", color = RiftMuted, fontSize = 12.sp)
+                }
+            }
+            HorizontalDivider(color = RiftBorder, modifier = Modifier.padding(vertical = 4.dp))
+            val current = me.presenceStatus ?: "online"
+            listOf(
+                Triple("online", "В сети", null as String?) to RiftOnline,
+                Triple("busy", "Спит", null) to RiftIdle,
+                Triple("dnd", "Не беспокоить", "Уведомления не приходят") to RiftDnd,
+                Triple("offline", "Невидимый", "Для всех вы не в сети") to RiftFaint,
+            ).forEach { (item, color) ->
+                Row(Modifier.fillMaxWidth().clickable { onPick(item.first) }.padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(12.dp).clip(CircleShape).background(color))
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(item.second, color = RiftText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        item.third?.let { Text(it, color = RiftMuted, fontSize = 12.sp) }
+                    }
+                    if (current == item.first) Text("✓", color = RiftText, fontSize = 14.sp)
+                }
+            }
+        }
+    }
 }
 
