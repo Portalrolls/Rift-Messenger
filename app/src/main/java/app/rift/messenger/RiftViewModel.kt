@@ -16,6 +16,8 @@ import app.rift.messenger.data.MessengerMessage
 import app.rift.messenger.data.MessengerRepository
 import app.rift.messenger.data.MessengerRealtime
 import app.rift.messenger.data.MessengerUser
+import app.rift.messenger.data.MessengerSticker
+import app.rift.messenger.data.MessengerStickerPack
 import app.rift.messenger.data.ServerDetails
 import app.rift.messenger.security.TokenVault
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +38,8 @@ data class RiftUiState(
     val me: MessengerUser? = null,
     val conversations: List<Conversation> = emptyList(),
     val friends: List<MessengerUser> = emptyList(),
+    val myStickers: List<MessengerSticker> = emptyList(),
+    val stickerCatalog: List<MessengerStickerPack> = emptyList(),
     val incomingRequests: List<MessengerUser> = emptyList(),
     val outgoingRequests: List<MessengerUser> = emptyList(),
     val activeConversation: Conversation? = null,
@@ -73,6 +77,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
     init {
         if (_state.value.authenticated) {
             refreshAll()
+            refreshStickerInventory()
             startRealtime()
         }
     }
@@ -104,6 +109,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
                     busy = false
                 )
                 refreshAll()
+                refreshStickerInventory()
                 startRealtime()
             }
             result.onFailure {
@@ -434,6 +440,42 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
                 _state.value = _state.value.copy(error = it.message)
             }
             file.delete()
+            _state.value = _state.value.copy(busy = false)
+        }
+    }
+
+    fun refreshStickerInventory() {
+        viewModelScope.launch {
+            repository.loadStickerInventory().onSuccess { inventory ->
+                _state.value = _state.value.copy(
+                    myStickers = inventory.mine,
+                    stickerCatalog = inventory.catalog
+                )
+            }
+        }
+    }
+
+    fun toggleStickerPack(pack: String, add: Boolean) {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, error = null)
+            repository.setStickerPack(pack, add)
+                .onSuccess { refreshStickerInventory() }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+            _state.value = _state.value.copy(busy = false)
+        }
+    }
+
+    fun sendSticker(stickerId: Int) {
+        val conversation = _state.value.activeConversation ?: return
+        if (stickerId <= 0) return
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true)
+            repository.send(
+                conversation.id,
+                "[[sticker:${stickerId}]]",
+                _state.value.selectedChannelId
+            ).onSuccess { refreshMessages() }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
             _state.value = _state.value.copy(busy = false)
         }
     }
