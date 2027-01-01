@@ -49,7 +49,6 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
     private val minecraftAuth = MinecraftAuthService()
     private var realtime: MessengerRealtime? = null
     private var reconnectJob: Job? = null
-    private var lastLiveRefreshAt = 0L
 
     private val local = application.getSharedPreferences("rift_local_state", 0)
     private val _state = MutableStateFlow(
@@ -114,6 +113,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         reconnectJob?.cancel()
+        reconnectJob = null
         realtime?.close()
         val stream = MessengerRealtime(BuildConfig.MESSENGER_API_BASE)
         realtime = stream
@@ -125,10 +125,23 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
                     if (reconnectJob?.isActive != true) {
                         reconnectJob = viewModelScope.launch {
                             delay(4_000)
-                            if (_state.value.authenticated && vault.readToken() == token) startRealtime()
+                            val stillValid = _state.value.authenticated && vault.readToken() == token
+                            reconnectJob = null
+                            if (stillValid) startRealtime()
                         }
                     }
                 }
+            },
+            onUnauthorized = {
+                vault.clear()
+                realtime?.close()
+                realtime = null
+                reconnectJob?.cancel()
+                reconnectJob = null
+                _state.value = _state.value.copy(
+                    authenticated = false,
+                    error = "Сессия MC-Messenger истекла. Войдите через Microsoft ещё раз."
+                )
             }
         )
     }
@@ -149,7 +162,6 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
             // Typing and WebRTC signaling will be rendered by their dedicated UI controllers.
             else -> Unit
         }
-        lastLiveRefreshAt = System.currentTimeMillis()
     }
 
     fun refreshAll() {
