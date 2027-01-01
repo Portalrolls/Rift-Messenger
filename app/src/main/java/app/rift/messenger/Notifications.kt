@@ -41,8 +41,17 @@ object Notifications {
         ).forEach(manager::createNotificationChannel)
     }
 
-    private fun allowed(context: Context): Boolean {
-        if (!RiftPrefs.notifications) return false
+    /** Категория включена в шестерёнке рядом с «Уведомления»? */
+    fun categoryEnabled(channel: String): Boolean = when (channel) {
+        MESSAGES -> RiftPrefs.notifMessages
+        MENTIONS -> RiftPrefs.notifMentions
+        NEWS -> RiftPrefs.notifNews
+        CALLS -> RiftPrefs.notifCalls
+        else -> true
+    }
+
+    private fun allowed(context: Context, channel: String = MESSAGES): Boolean {
+        if (!RiftPrefs.notifications || !categoryEnabled(channel)) return false
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return false
@@ -58,7 +67,7 @@ object Notifications {
         conversationId: String? = null,
         tab: String? = null
     ) {
-        if (!allowed(context)) return
+        if (!allowed(context, channel)) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val intent = Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)

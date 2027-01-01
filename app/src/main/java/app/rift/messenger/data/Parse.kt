@@ -262,9 +262,27 @@ internal object Parse {
             isNsfw = o.bool("isNsfw", "is_nsfw") ?: false,
             bannerUrl = o.str("bannerUrl", "banner_url"),
             unreadCount = o.int("unreadCount", "unread_count") ?: 0,
-            mentionCount = o.int("mentionCount", "mention_count") ?: 0
+            mentionCount = o.int("mentionCount", "mention_count") ?: 0,
+            overwrites = overwrites(o.get("overwrites"))
         )
     }
+
+    fun overwrites(e: JsonElement?): List<ChannelOverwrite> =
+        e.arr()?.mapNotNull { item ->
+            val o = item.obj() ?: return@mapNotNull null
+            val target = o.str("target_id", "targetId") ?: return@mapNotNull null
+            ChannelOverwrite(
+                targetId = target,
+                targetType = o.str("target_type", "targetType") ?: "role",
+                allow = boolMap(o.get("allow")),
+                deny = boolMap(o.get("deny"))
+            )
+        }.orEmpty()
+
+    private fun boolMap(e: JsonElement?): Map<String, Boolean> =
+        e.obj()?.entrySet()?.mapNotNull { (k, v) ->
+            if (v.isJsonPrimitive) k to (if (v.asJsonPrimitive.isBoolean) v.asBoolean else v.asString == "true") else null
+        }?.toMap().orEmpty()
 
     fun category(e: JsonElement?): ChannelCategory? {
         val o = e.obj() ?: return null

@@ -54,6 +54,9 @@ class BackgroundSync : Service() {
         val n = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_notification)
             .setContentTitle("Rift Messenger")
+            // Служебное уведомление с пустым текстом выглядело как «пустое сообщение».
+            .setContentText("Фоновая связь активна: сообщения и упоминания приходят вовремя")
+            .setStyle(Notification.BigTextStyle().bigText("Фоновая связь активна: Rift держит соединение, пока приложение свёрнуто, и показывает сообщения и упоминания"))
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

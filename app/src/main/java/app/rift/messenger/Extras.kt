@@ -32,6 +32,15 @@ object RiftPrefs {
         private set
     var notifications by mutableStateOf(true)
         private set
+    /** Категории уведомлений: шестерёнка рядом с ползунком «Уведомления». */
+    var notifMessages by mutableStateOf(true)
+        private set
+    var notifMentions by mutableStateOf(true)
+        private set
+    var notifNews by mutableStateOf(true)
+        private set
+    var notifCalls by mutableStateOf(true)
+        private set
     /** Ветка чата под сценой голосового канала. */
     var voiceThread: Boolean = true
         set(v) { field = v; store?.edit()?.putBoolean("voice_thread", v)?.apply() }
@@ -65,6 +74,10 @@ object RiftPrefs {
         animations = s.getBoolean("animations", true)
         voiceThread = s.getBoolean("voice_thread", true)
         notifications = s.getBoolean("notifications", true)
+        notifMessages = s.getBoolean("notif_messages", true)
+        notifMentions = s.getBoolean("notif_mentions", true)
+        notifNews = s.getBoolean("notif_news", true)
+        notifCalls = s.getBoolean("notif_calls", true)
         uiSounds = s.getBoolean("ui_sounds", true)
         callSounds = s.getBoolean("call_sounds", true)
         messageSounds = s.getBoolean("message_sounds", true)
@@ -104,6 +117,10 @@ object RiftPrefs {
         when (key) {
             "snow" -> snow = on; "animations" -> animations = on
             "ui_sounds" -> uiSounds = on; "call_sounds" -> callSounds = on; "message_sounds" -> messageSounds = on
+            "notif_messages" -> notifMessages = on
+            "notif_mentions" -> notifMentions = on
+            "notif_news" -> notifNews = on
+            "notif_calls" -> notifCalls = on
             else -> notifications = on
         }
         Sounds.ui(if (on) "toggle-on" else "toggle-off")

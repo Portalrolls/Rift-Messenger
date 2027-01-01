@@ -124,6 +124,7 @@ internal fun AppSettingsScreen(state: RiftUiState, viewModel: RiftViewModel, onB
     var editor by remember { mutableStateOf(false) }
     var picker by remember { mutableStateOf(false) }
     var confirmOut by remember { mutableStateOf(false) }
+    var notifSheet by remember { mutableStateOf(false) }
     val me = state.me
     if (editor) { ProfileEditorScreen(state, onClose = { editor = false }); return }
     BackHandler(onBack = onBack)
@@ -178,7 +179,13 @@ internal fun AppSettingsScreen(state: RiftUiState, viewModel: RiftViewModel, onB
             ToggleRow("Рингтоны звонков", "Входящий и исходящий звонок, вход и выход из голосового", RiftPrefs.callSounds) { RiftPrefs.toggle("call_sounds", it) }
             ToggleRow("Звуки сообщений", "Отправка и новые сообщения", RiftPrefs.messageSounds) { RiftPrefs.toggle("message_sounds", it) }
             SectionLabel("Уведомления", Modifier.padding(top = 8.dp))
-            ToggleRow("Уведомления", "Сообщения, упоминания и звонки", RiftPrefs.notifications) { RiftPrefs.toggle("notifications", it) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ToggleRow("Уведомления", "Сообщения, упоминания и звонки", RiftPrefs.notifications, modifier = Modifier.weight(1f), onChange = { RiftPrefs.toggle("notifications", it) })
+                // Шестерёнка: какие категории включать.
+                IconButton(onClick = { Sounds.tap(); notifSheet = true }, modifier = Modifier.size(40.dp)) {
+                    McIcon("newchatV2/MenuIcons/settings.svg", 18.dp, tint = if (RiftPrefs.notifications) RiftMuted else RiftFaint, description = "Категории уведомлений")
+                }
+            }
             SectionLabel("Аккаунты", Modifier.padding(top = 8.dp))
             AccountsSection(state, viewModel)
             PillButton("Выйти из аккаунта", danger = true, modifier = Modifier.fillMaxWidth()) { confirmOut = true }
@@ -188,6 +195,27 @@ internal fun AppSettingsScreen(state: RiftUiState, viewModel: RiftViewModel, onB
     if (picker) AccentPicker { picker = false }
     if (confirmOut) ConfirmDialog("Выйти из аккаунта", "Понадобится снова войти через Microsoft или Ely.by.", "Выйти",
         onConfirm = { confirmOut = false; viewModel.signOut() }, onDismiss = { confirmOut = false })
+    if (notifSheet) NotificationCategoriesSheet(onDismiss = { notifSheet = false })
+}
+
+/** Шестерёнка «Уведомлений»: включать категории по отдельности, как в настройках MC-Messenger. */
+@Composable
+private fun NotificationCategoriesSheet(onDismiss: () -> Unit) {
+    androidx.compose.material3.ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = RiftPanel,
+        contentWindowInsets = { WindowInsets.navigationBars }
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("Что присылать", color = RiftText, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 4.dp))
+            Text("Работают вместе с системными настройками уведомлений и с заглушёнными каналами.", color = RiftMuted, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(bottom = 8.dp))
+            ToggleRow("Сообщения", "Личные чаты и приглашения в мир", RiftPrefs.notifMessages) { RiftPrefs.toggle("notif_messages", it) }
+            ToggleRow("Упоминания", "@ник, @everyone и ответы на серверах", RiftPrefs.notifMentions) { RiftPrefs.toggle("notif_mentions", it) }
+            ToggleRow("Новые посты", "Публикации в «Новостях» и ленте MC-Messenger", RiftPrefs.notifNews) { RiftPrefs.toggle("notif_news", it) }
+            ToggleRow("Звонки", "Входящие звонки и сигналы связи", RiftPrefs.notifCalls) { RiftPrefs.toggle("notif_calls", it) }
+            Spacer(Modifier.height(10.dp))
+        }
+    }
 }
 
 

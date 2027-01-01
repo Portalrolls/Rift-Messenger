@@ -70,7 +70,9 @@ data class RiftUiState(
     val historyEnd: Boolean = false,
     val replyTo: MessengerMessage? = null,
     val mutedChannels: Set<String> = emptySet(),
-    val pinnedChannels: Set<String> = emptySet()
+    val pinnedChannels: Set<String> = emptySet(),
+    /** Время первого непрочитанного сообщения в открытом канале: черта «Новое». */
+    val newDividerAt: Long? = null
 ) {
     fun person(id: String?): MessengerUser? = id?.let { people[it] }
     /** Настоящее имя отправителя — никогда не «Вы». */
@@ -209,9 +211,43 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
 
     fun markRead(conversationId: String) {
         viewModelScope.launch { repository.markConversationRead(conversationId) }
-        _state.value = _state.value.copy(conversations = _state.value.conversations.map {
-            if (it.id == conversationId) it.copy(unreadCount = 0, mentionCount = 0) else it
-        })
+        // Локальный маркер «прочитано» для черты «Новое».
+        seenRead.edit().putLong(readKey(conversationId, _state.value.selectedChannelId), System.currentTimeMillis()).apply()
+        _state.value = _state.value.copy(
+            conversations = _state.value.conversations.map {
+                if (it.id == conversationId) it.copy(unreadCount = 0, mentionCount = 0) else it
+            },
+            newDividerAt = null
+        )
+    }
+
+    private val seenRead by lazy { getApplication<Application>().getSharedPreferences("rift_channel_read", 0) }
+    private fun readKey(conversationId: String?, channelId: String?): String =
+        (conversationId.orEmpty() + "|" + channelId.orEmpty())
+
+    private fun lastReadAt(conversationId: String?, channelId: String?): Long =
+        seenRead.getLong(readKey(conversationId, channelId), 0L)
+
+    /**
+     * Канал реально открыт и сообщения загружены: запоминаем границу «Новое» до отметки,
+     * затем пишем маркер и снимаем счётчик беседы. Серверу о прочтении докладываем один раз
+     * на открытие, чтобы счётчики остальных каналов сервера не обнулялись раньше времени.
+     */
+    private fun markChannelSeen(conversationId: String, channelId: String?, messages: List<MessengerMessage>) {
+        val meId = _state.value.me?.id
+        val prev = lastReadAt(conversationId, channelId)
+        val firstUnread = messages.firstOrNull { (it.createdAt ?: 0L) > prev && it.senderId != null && it.senderId != meId }
+        val newest = messages.maxOfOrNull { it.createdAt ?: 0L } ?: System.currentTimeMillis()
+        seenRead.edit().putLong(readKey(conversationId, channelId), maxOf(newest, System.currentTimeMillis())).apply()
+        _state.value = _state.value.copy(newDividerAt = firstUnread?.createdAt)
+        // Серверу докладываем о прочтении отдельно от черты «Новое»: markRead сбросил бы её.
+        if (_state.value.conversations.firstOrNull { it.id == conversationId }?.let { it.unreadCount > 0 || it.mentionCount > 0 } == true ||
+            prev == 0L) {
+            viewModelScope.launch { repository.markConversationRead(conversationId) }
+            _state.value = _state.value.copy(conversations = _state.value.conversations.map {
+                if (it.id == conversationId) it.copy(unreadCount = 0, mentionCount = 0) else it
+            })
+        }
     }
 
     private var lastTypingSent = 0L
@@ -364,7 +400,10 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
                             else base + message
                         _state.value = cur.copy(messages = next.sortedBy { it.createdAt ?: 0L },
                             typing = cur.typing - (message.senderId ?: ""))
-                        if (!mine) viewModelScope.launch { repository.markConversationRead(conversationId!!) }
+                        if (!mine) {
+                            viewModelScope.launch { repository.markConversationRead(conversationId!!) }
+                            seenRead.edit().putLong(readKey(conversationId, channelId), System.currentTimeMillis()).apply()
+                        }
                     }
                     // Другой канал открытого сервера: счётчик на канале растёт сразу.
                     if (!mine && isActive && !sameChannel && channelId != null) {
@@ -540,7 +579,9 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
             replyTo = null
         )
         remember(conversation.members + listOfNotNull(conversation.peer))
-        if (conversation.unreadCount > 0) markRead(conversation.id)
+        // Прочтение и черта «Новое» — в markChannelSeen после загрузки сообщений: так счётчик
+        // беседы не обнуляется до реального просмотра, а первый вход показывает границу непрочитанного.
+        _state.value = _state.value.copy(newDividerAt = null)
         viewModelScope.launch {
             var chosenChannel = channelId
             if (!isDirect) {
@@ -576,6 +617,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
                     messages = messages.sortedBy { it.createdAt ?: 0L },
                     loading = false
                 )
+                markChannelSeen(conversation.id, chosenChannel, messages)
             }.onFailure {
                 _state.value = _state.value.copy(
                     loading = false,
@@ -598,7 +640,8 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
             loading = true,
             historyEnd = false,
             typing = emptyMap(),
-            replyTo = null
+            replyTo = null,
+            newDividerAt = null
         )
         viewModelScope.launch {
             repository.loadMessages(conversation.id, channelId).onSuccess { messages ->
@@ -606,6 +649,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
                     messages = messages.sortedBy { it.createdAt ?: 0L },
                     loading = false
                 )
+                markChannelSeen(conversation.id, channelId, messages)
             }.onFailure {
                 _state.value = _state.value.copy(
                     loading = false,

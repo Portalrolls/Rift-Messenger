@@ -41,6 +41,7 @@ internal fun HomeScreen(
     onOpenProfile: (String) -> Unit,
     onShowMembers: () -> Unit,
     onOpenAgent: () -> Unit,
+    onOpenCatalog: () -> Unit = {},
     onOpenNews: () -> Unit = {},
     onOpenSkins: () -> Unit = {},
 ) {
@@ -65,6 +66,7 @@ internal fun HomeScreen(
             onAgent = onOpenAgent,
             onJoin = { joinDialog = true },
             onCreate = { createDialog = true },
+            onCatalog = onOpenCatalog,
             onNews = onOpenNews,
             onSkins = onOpenSkins,
         )
@@ -72,7 +74,7 @@ internal fun HomeScreen(
             if (active != null) ServerPanel(state, viewModel, onOpenChannel = onOpenChannel, onShowMembers = onShowMembers, modifier = Modifier.fillMaxSize())
             else Crossfade(page, animationSpec = tween(if (RiftPrefs.animations) 160 else 0), label = "home") { p ->
                 when (p) {
-                    HomePage.DMS -> DirectPanel(state, viewModel, onPage, onOpenChat, onOpenProfile)
+                    HomePage.DMS -> DirectPanel(state, viewModel, onPage, onOpenChat, onOpenProfile, onOpenCatalog)
                     HomePage.FRIENDS -> FriendsPage(state, viewModel, onBack = { onPage(HomePage.DMS) }, onOpenProfile = onOpenProfile)
                     HomePage.INVITES -> InvitesPage(state, viewModel, onBack = { onPage(HomePage.DMS) }, onOpenProfile = onOpenProfile)
                     HomePage.WORLDS -> WorldsPage(state, onBack = { onPage(HomePage.DMS) }, onOpenProfile = onOpenProfile)
@@ -96,6 +98,7 @@ private fun ServerRail(
     onAgent: () -> Unit,
     onJoin: () -> Unit,
     onCreate: () -> Unit,
+    onCatalog: () -> Unit = {},
     onNews: () -> Unit,
     onSkins: () -> Unit = {},
 ) {
@@ -155,6 +158,11 @@ private fun ServerRail(
             }
         }
         HorizontalDivider(Modifier.width(30.dp).padding(vertical = 6.dp), color = RiftPanelRaised, thickness = 2.dp)
+        RailItem(selected = false, onClick = onCatalog) {
+            Box(Modifier.fillMaxSize().background(RiftPanelRaised), contentAlignment = Alignment.Center) {
+                McIcon("tabs/modscatalog.svg", 22.dp, tint = RiftText, description = "Каталог модов")
+            }
+        }
         RailItem(selected = false, onClick = onSkins) {
             Box(Modifier.fillMaxSize().background(RiftPanelRaised), contentAlignment = Alignment.Center) {
                 McIcon("tabs/skins.svg", 22.dp, tint = RiftText, description = "Скины")
@@ -194,6 +202,7 @@ private fun DirectPanel(
     onPage: (HomePage) -> Unit,
     onOpenChat: (Conversation) -> Unit,
     onOpenProfile: (String) -> Unit,
+    onOpenCatalog: () -> Unit = {},
 ) {
     var query by remember { mutableStateOf("") }
     var menuUser by remember { mutableStateOf<MessengerUser?>(null) }
@@ -207,6 +216,7 @@ private fun DirectPanel(
             NavEntry("newchatV2/invites.svg", "Приглашения", 0) { onPage(HomePage.INVITES) }
             NavEntry("newchatV2/worlds.svg", "Миры по сети", state.friends.count { it.activity?.hosting == true || it.activity?.worldShare == true }) { onPage(HomePage.WORLDS) }
             NavEntry("badges/uclient/prime_subscribtion.svg", "Prime", 0, tint = null) { onPage(HomePage.PRIME) }
+            NavEntry("tabs/modscatalog.svg", "Каталог модов", 0) { onOpenCatalog() }
             SectionLabel("ЛИЧНЫЕ СООБЩЕНИЯ", Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp))
         }
         if (state.loading && dms.isEmpty()) item { Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(22.dp), color = RiftRed, strokeWidth = 2.dp) } }

@@ -234,7 +234,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Section { CHATS, NEWS, AGENT, SETTINGS, SKINS }
+private enum class Section { CHATS, NEWS, AGENT, SETTINGS, SKINS, CATALOG }
 
 @Composable
 private fun RiftApp(
@@ -250,6 +250,8 @@ private fun RiftApp(
     var socialTab by rememberSaveable { mutableStateOf(SocialTab.FEED) }
     var showMembers by remember { mutableStateOf(false) }
     var profileCard by remember { mutableStateOf<String?>(null) }
+    // Вопрос для Pixi из кнопки «Спросить у Агента» в каталоге модов.
+    var agentQuestion by remember { mutableStateOf<String?>(null) }
     val incomingCallPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -358,12 +360,13 @@ private fun RiftApp(
                                                 SocialFeedHeader()
                                                 Box(Modifier.weight(1f)) { NewsScreen(me = state.me, onOpenProfile = { profileCard = it }) }
                                             }
-                                            SocialTab.PIXI -> app.rift.messenger.agent.PixiAgentScreen(myName = state.me?.shownName.orEmpty(), onBack = { socialTab = SocialTab.FEED }, bridge = viewModel.pixiBridge, onOpenChat = { socialTab = SocialTab.CHATS; chatOpen = true })
+                                            SocialTab.PIXI -> app.rift.messenger.agent.PixiAgentScreen(myName = state.me?.shownName.orEmpty(), onBack = { socialTab = SocialTab.FEED }, bridge = viewModel.pixiBridge, onOpenChat = { socialTab = SocialTab.CHATS; chatOpen = true }, initialQuestion = agentQuestion)
                                             SocialTab.MENU -> SocialMenu(state) { item ->
                                                 when (item) {
                                                     "friends" -> { homePage = HomePage.FRIENDS; socialTab = SocialTab.CHATS }
                                                     "invites" -> { homePage = HomePage.INVITES; socialTab = SocialTab.CHATS }
                                                     "discover" -> { homePage = HomePage.DISCOVER; socialTab = SocialTab.CHATS }
+                                                    "mods" -> section = Section.CATALOG
                                                     "news" -> section = Section.NEWS
                                                     "skins" -> section = Section.SKINS
                                                     else -> section = Section.SETTINGS
@@ -377,6 +380,7 @@ private fun RiftApp(
                                                 onOpenProfile = { profileCard = it },
                                                 onShowMembers = { showMembers = true },
                                                 onOpenAgent = { socialTab = SocialTab.PIXI },
+                                                onOpenCatalog = { section = Section.CATALOG },
                                                 onOpenNews = { socialTab = SocialTab.FEED },
                                                 onOpenSkins = { section = Section.SKINS }
                                             )
@@ -395,6 +399,7 @@ private fun RiftApp(
                                             onOpenProfile = { profileCard = it },
                                             onShowMembers = { showMembers = true },
                                             onOpenAgent = { section = Section.AGENT },
+                                            onOpenCatalog = { section = Section.CATALOG },
                                             onOpenNews = { section = Section.NEWS },
                                             onOpenSkins = { section = Section.SKINS }
                                         )
@@ -411,7 +416,13 @@ private fun RiftApp(
                                     androidx.compose.material3.HorizontalDivider(color = RiftBorder)
                                     Box(Modifier.weight(1f)) { NewsScreen(me = state.me, onOpenProfile = { profileCard = it }) }
                                 }
-                                Section.AGENT -> app.rift.messenger.agent.PixiAgentScreen(myName = state.me?.shownName.orEmpty(), onBack = { section = Section.CHATS }, bridge = viewModel.pixiBridge, onOpenChat = { section = Section.CHATS; chatOpen = true })
+                                Section.AGENT -> app.rift.messenger.agent.PixiAgentScreen(myName = state.me?.shownName.orEmpty(), onBack = { section = Section.CHATS }, bridge = viewModel.pixiBridge, onOpenChat = { section = Section.CHATS; chatOpen = true }, initialQuestion = agentQuestion)
+                                Section.CATALOG -> Box(Modifier.fillMaxSize().navigationBarsPadding()) {
+                                    ModCatalogScreen(
+                                        onBack = { section = Section.CHATS },
+                                        onAskAgent = { question -> agentQuestion = question; section = Section.AGENT }
+                                    )
+                                }
                                 Section.SKINS -> Box(Modifier.fillMaxSize().navigationBarsPadding()) {
                                     SkinsScreen(state, viewModel, onBack = { section = Section.CHATS })
                                 }
@@ -1158,7 +1169,8 @@ internal fun RiftVoiceControlsPanel(
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             CallButton(if (state.muted) R.raw.upstream_voice_mic_muted else R.raw.upstream_voice_mic, "Микрофон", RiftPanelRaised, onMute)
             CallButton(if (state.speakerphone) R.raw.upstream_voice_sound else R.raw.upstream_voice_sound_muted, "Динамик", RiftPanelRaised, onSpeaker)
-            if (state.phase == "voice") Box(
+            // Показ экрана: в голосовом канале и в живом личном звонке (после соединения).
+            if (state.phase == "voice" || state.connectedPeers > 0) Box(
                 Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(if (state.sharingScreen) RiftOnline else RiftPanelRaised)
                     .clickable {
                         if (state.sharingScreen) onScreenStop()

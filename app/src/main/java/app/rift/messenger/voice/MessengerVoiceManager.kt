@@ -70,6 +70,11 @@ class MessengerVoiceManager(
     private val peerConnections = ConcurrentHashMap<String, PeerConnection>()
     private val pendingIce = ConcurrentHashMap<String, MutableList<IceCandidate>>()
     private var state = MessengerVoiceUiState()
+    /**
+     * Идёт штатное завершение звонка: закрытие PeerConnection даёт ICE DISCONNECTED,
+     * и без этой пометки после сброса показывалось «связь потеряна».
+     */
+    @Volatile private var closing = false
 
     private fun publish(error: String? = state.error) {
         val connected = peerConnections.values.count { pc ->
@@ -142,20 +147,26 @@ class MessengerVoiceManager(
     val remoteVideo = ConcurrentHashMap<String, VideoTrack>()
     val eglContext: EglBase.Context? get() = eglBase?.eglBaseContext
 
-    /** Новый оффер всем в комнате после добавления или снятия видеодорожки. */
+    /** Новый оффер всем участникам после добавления или снятия видеодорожки. */
     private suspend fun renegotiateAll() {
-        val channel = voiceChannelId ?: return
+        val isVoice = voiceChannelId != null
+        val type = if (isVoice) "vc_offer" else "call_sdp_offer"
         peerConnections.forEach { (uid, pc) ->
             runCatching {
                 val offer = createOffer(pc)
                 setLocal(pc, offer)
-                sendSignal("vc_offer", uid, sdp = offer, channelId = channel)
+                sendSignal(type, uid, sdp = offer, channelId = if (isVoice) voiceChannelId else null)
             }
         }
     }
 
+    /** Есть ли Prime у текущего аккаунта: с ним разрешены 1080p/60, без — 720p/30, как в screen.ts. */
+    private fun hasPrime(): Boolean =
+        runCatching { app.rift.messenger.data.Social.users.value[myUserId]?.hasPrime == true }.getOrDefault(false)
+
     suspend fun startScreenShare(permission: Intent) {
-        if (voiceChannelId == null) { publish("Демонстрация доступна в голосовом канале"); return }
+        val inCall = peerId != null && conversationId != null
+        if (voiceChannelId == null && !inCall) { publish("Демонстрация доступна в звонке или голосовом канале"); return }
         if (screenTrack != null) return
         runCatching {
             ensureFactory()
@@ -171,9 +182,13 @@ class MessengerVoiceManager(
             val source = f.createVideoSource(true)
             val helper = SurfaceTextureHelper.create("rift-screen", egl.eglBaseContext)
             capturer.initialize(helper, appContext, source.capturerObserver)
+            // Без Prime — 720p/30 (FREE_MAX_H и FREE_MAX_FPS в screen.ts), с Prime — до 1080p/60.
+            val prime = hasPrime()
+            val maxSide = if (prime) 1920f else 1280f
+            val fps = if (prime) 60 else 30
             val dm = appContext.resources.displayMetrics
-            val scale = minOf(1f, 1280f / maxOf(dm.widthPixels, dm.heightPixels))
-            capturer.startCapture((dm.widthPixels * scale).toInt() / 2 * 2, (dm.heightPixels * scale).toInt() / 2 * 2, 15)
+            val scale = minOf(1f, maxSide / maxOf(dm.widthPixels, dm.heightPixels))
+            capturer.startCapture((dm.widthPixels * scale).toInt() / 2 * 2, (dm.heightPixels * scale).toInt() / 2 * 2, fps)
             val track = f.createVideoTrack("rift-screen", source)
             screenCapturer = capturer; screenSource = source; screenHelper = helper; screenTrack = track
             peerConnections.forEach { (uid, pc) -> screenSenders[uid] = pc.addTrack(track, listOf("rift-screen")) }
@@ -243,12 +258,13 @@ class MessengerVoiceManager(
         }
     }
 
-    /** Сообщаем комнате о показе экрана (vc_screen_start / vc_screen_stop). */
+    /** Флаг показа экрана — и в канале, и в личном звонке; vc_* сигналы уходят только в канал. */
     suspend fun announceScreen(on: Boolean) {
         val me = myUserId.takeIf { it.isNotBlank() } ?: return
-        val channel = voiceChannelId ?: return
         state = state.copy(sharingScreen = on, screenSharers = if (on) state.screenSharers + me else state.screenSharers - me)
         publish()
+        val channel = voiceChannelId ?: return
+        if (state.phase != "voice") return
         state.participants.map { it.userId }.filter { it != me }.forEach { to ->
             runCatching { sendSignal(if (on) "vc_screen_start" else "vc_screen_stop", to, channelId = channel) }
         }
@@ -270,15 +286,19 @@ class MessengerVoiceManager(
             override fun onSignalingChange(stateValue: PeerConnection.SignalingState) = Unit
             override fun onIceConnectionChange(stateValue: PeerConnection.IceConnectionState) {
                 scope.launch {
+                    // После сброса звонка колбэки закрытых соединений ничего не публикуют.
+                    if (closing || state.phase == "idle") return@launch
                     when (stateValue) {
                         PeerConnection.IceConnectionState.CONNECTED,
                         PeerConnection.IceConnectionState.COMPLETED -> {
                             val targetPhase = if (voiceChannelId != null) "voice" else "active"
                             if (state.phase != targetPhase) state = state.copy(phase = targetPhase)
-                            publish()
+                            publish(null)
                         }
-                        PeerConnection.IceConnectionState.FAILED -> publish("Не удалось установить голосовое соединение.")
-                        PeerConnection.IceConnectionState.DISCONNECTED -> publish("Соединение прервано. Переподключаемся…")
+                        PeerConnection.IceConnectionState.FAILED ->
+                            publish("Не удалось установить голосовое соединение.")
+                        // DISCONNECTED — часто временно, WebRTC сам переходит обратно в CONNECTED.
+                        PeerConnection.IceConnectionState.DISCONNECTED -> publish(null)
                         else -> Unit
                     }
                 }
@@ -797,6 +817,7 @@ class MessengerVoiceManager(
 
     private fun reset(error: String? = null) {
         vadSpeaking = false
+        closing = true
         releaseScreen()
         remoteVideo.clear()
         closePeerConnections()
@@ -820,6 +841,7 @@ class MessengerVoiceManager(
         iceServers = emptyList()
         state = MessengerVoiceUiState(error = error, muted = muted, deafened = deafened)
         onState(state)
+        closing = false
     }
 
     /** Stop local audio/peer resources when the account signs out; keep the manager reusable. */

@@ -90,6 +90,7 @@ internal fun SocialMenu(state: RiftUiState, onPick: (String) -> Unit) {
         SocialMenuRow("newchatV2/invites.svg", "Приглашения", null) { onPick("invites") }
         SocialMenuRow("newchatV2/explore-servers.svg", "Обзор серверов", null) { onPick("discover") }
         SocialMenuRow("tabs/news.svg", "Новости", null) { onPick("news") }
+        SocialMenuRow("tabs/modscatalog.svg", "Каталог модов", null) { onPick("mods") }
         SocialMenuRow("tabs/skins.svg", "Скины", null) { onPick("skins") }
         HorizontalDivider(color = RiftBorder, modifier = Modifier.padding(vertical = 4.dp))
         SocialMenuRow("newchatV2/settings.svg", "Настройки", null) { onPick("settings") }

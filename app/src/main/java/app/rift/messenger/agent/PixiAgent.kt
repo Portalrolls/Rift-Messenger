@@ -327,12 +327,43 @@ internal object PixiApi {
             out += ToolCall(o.optString("id").ifBlank { "call_${System.nanoTime()}_$i" }, name, args)
         }
         // Запасной путь: модель написала <tool_call>{json}</tool_call> прямо в тексте.
-        if (out.isEmpty()) Regex("(?s)<tool_call>(.*?)</tool_call>").findAll(raw).forEachIndexed { i, m ->
-            val o = runCatching { JSONObject(m.groupValues[1].trim()) }.getOrNull() ?: return@forEachIndexed
+        if (out.isEmpty()) extractJsonObjects(raw).forEachIndexed { i, text ->
+            val o = runCatching { JSONObject(text) }.getOrNull() ?: return@forEachIndexed
             val name = o.optString("name")
-            if (name.isBlank()) return@forEachIndexed
+            if (name.isBlank() || name.startsWith("<")) return@forEachIndexed
             val args = o.opt("arguments").let { if (it is JSONObject) it.toString() else it?.toString().orEmpty() }
             out += ToolCall("call_${System.nanoTime()}_$i", name, args)
+        }
+        return out
+    }
+
+    /** Вытаскивает сбалансированные {…} из текста: внутри тегов шага, блоков ```json или голого JSON. */
+    private fun extractJsonObjects(raw: String): List<String> {
+        val out = ArrayList<String>()
+        val source = raw.replace("```json", "```").replace("```", "\n")
+        var depth = 0
+        var start = -1
+        var inString = false
+        var escaped = false
+        for (i in source.indices) {
+            val c = source[i]
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    c == '\\' -> escaped = true
+                    c == '"' -> inString = false
+                }
+                continue
+            }
+            when (c) {
+                '"' -> inString = true
+                '{' -> if (depth++ == 0) start = i
+                '}' -> if (depth > 0 && --depth == 0 && start >= 0) {
+                    out += source.substring(start, i + 1)
+                    start = -1
+                }
+            }
+            if (out.size >= 8) break
         }
         return out
     }
@@ -341,10 +372,15 @@ internal object PixiApi {
 /** Подсказка агенту про телефонный Rift: коротко, чтобы не тратить контекст. */
 private const val TOOL_HINT = "\n\n[Rift Android. Инструменты: web_search, fetch_url, github_repo, github_download, list_friends, list_chats, list_channels, find_target, read_messages, send_message (count до 100), open_chat. :ник: — неполный ник друга. Для действий в мессенджере вызывай инструменты, а не описывай их. Отвечай на языке пользователя, можно Markdown и таблицы.]"
 
-/** Убирает <think>…</think> и служебные теги инструментов из текста модели. */
+/** Открывающий и закрывающий тег шага инструментов в ответе модели — собраны по частям. */
+private val STEP_OPEN = "<" + "tool" + "_call" + ">"
+private val STEP_CLOSE = "</" + "tool" + "_call" + ">"
+
+/** Убирает <think>…</think> и служебные теги шагов из текста модели. */
 private fun stripTags(raw: String): String = raw
     .replace(Regex("(?s)<think>.*?(</think>|$)"), "")
-    .replace(Regex("(?s)<tool_call>.*?(</tool_call>|$)"), "")
+    .replace(Regex("(?s)" + Regex.escape(STEP_OPEN) + ".*?(" + Regex.escape(STEP_CLOSE) + "|$)"), "")
+    .replace(Regex("(?s)" + Regex.escape(STEP_OPEN) + ".{0,60}$"), "")
     .replace(Regex("(?s)<\\|tool[^>]*\\|>"), "")
     .trim()
 
@@ -545,7 +581,7 @@ internal fun Modifier.pixiGaze(): Modifier = composed {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun PixiAgentScreen(myName: String, onBack: () -> Unit, bridge: PixiBridge? = null, onOpenChat: () -> Unit = onBack) {
+internal fun PixiAgentScreen(myName: String, onBack: () -> Unit, bridge: PixiBridge? = null, onOpenChat: () -> Unit = onBack, initialQuestion: String? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
@@ -575,6 +611,10 @@ internal fun PixiAgentScreen(myName: String, onBack: () -> Unit, bridge: PixiBri
     val activeModel = PIXI_MODELS.firstOrNull { it.id == model && unlocked(it.id) } ?: PIXI_MODELS[0]
 
     LaunchedEffect(Unit) { access = PixiApi.status() }
+    // Вопрос из каталога модов («Спросить у Агента»): попадает сразу в поле ввода.
+    LaunchedEffect(initialQuestion) {
+        if (!initialQuestion.isNullOrBlank() && !busy) input = initialQuestion
+    }
 
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         scope.launch {
@@ -600,13 +640,14 @@ internal fun PixiAgentScreen(myName: String, onBack: () -> Unit, bridge: PixiBri
 
     suspend fun runAgentTurn(turn: Int, modelId: String, history: List<AgentMsg>, images: List<Pair<String, String>>, userText: String): AgentMsg {
         val steps = ArrayList(live?.steps.orEmpty())
-        val hint = ""  // Инструменты на сервере привязаны к модели — обычный чат, как раньше.
-        val messages = PixiApi.wire(history, images, hint)
+        // Схемы инструментов уходят вместе с запросом — иначе модель их не видит
+        // и отвечает только текстом, а веб-поиск «не существует».
+        val messages = PixiApi.wire(history, images, TOOL_HINT)
         val seen = HashMap<String, Int>()
         var text = ""
         var reasoning = ""
         for (roundNo in 0 until 10) {
-            val r = PixiApi.round(modelId, messages, null) { t, rs ->
+            val r = PixiApi.round(modelId, messages, PixiTools.schemas) { t, rs ->
                 scope.launch { setLive(turn) { it.copy(text = t, reasoning = rs) } }
             }.getOrElse { return AgentMsg("assistant", it.message ?: "Не удалось получить ответ", error = true, steps = steps) }
             text = r.text; reasoning = r.reasoning

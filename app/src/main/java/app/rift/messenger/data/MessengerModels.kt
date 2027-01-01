@@ -196,10 +196,20 @@ data class Channel(
     val isNsfw: Boolean = false,
     val bannerUrl: String? = null,
     val unreadCount: Int = 0,
-    val mentionCount: Int = 0
+    val mentionCount: Int = 0,
+    /** Переопределения прав канала: без них закрытый канал выглядит открытым. */
+    val overwrites: List<ChannelOverwrite> = emptyList()
 ) {
     val isVoice: Boolean get() = kind == "voice"
 }
+
+/** Переопределение права канала для роли или участника (channelPerms.ts MC-Messenger). */
+data class ChannelOverwrite(
+    val targetId: String,
+    val targetType: String,
+    val allow: Map<String, Boolean> = emptyMap(),
+    val deny: Map<String, Boolean> = emptyMap()
+)
 
 data class ChannelCategory(
     val id: String,

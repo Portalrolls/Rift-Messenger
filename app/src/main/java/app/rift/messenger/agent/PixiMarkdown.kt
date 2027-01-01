@@ -306,7 +306,8 @@ private fun MdTable(t: Md.Table, codeBg: Color) {
 /* ------------------------------ Шаги агента ------------------------------ */
 
 private fun stepIcon(name: String): String = when (name) {
-    "web_search", "fetch_url" -> "◎"
+    "web_search" -> "⌕"
+    "fetch_url" -> "◎"
     "github_repo", "github_download" -> "⌥"
     "send_message" -> "↗"
     "read_messages", "list_chats", "list_channels" -> "≡"
@@ -314,6 +315,14 @@ private fun stepIcon(name: String): String = when (name) {
     "open_chat" -> "→"
     "view_image" -> "▣"
     else -> "·"
+}
+
+/** Цвет шага: веб — голубой (как в ПК-клиенте), GitHub — серый, мессенджер — акцент. */
+private fun stepTone(name: String): Color = when (name) {
+    "web_search", "fetch_url" -> RiftBlue
+    "github_repo", "github_download" -> RiftMuted
+    "send_message", "open_chat", "read_messages", "list_chats", "list_channels", "list_friends", "find_target" -> RiftOnline
+    else -> RiftText
 }
 
 /** Компактные строки действий над ответом: что агент сделал и с каким результатом. */
@@ -329,12 +338,12 @@ internal fun AgentSteps(steps: List<AgentStep>) {
         }
         shown.forEach { s ->
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(20.dp).clip(CircleShape).background(RiftPanelRaised), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(20.dp).clip(CircleShape).background(stepTone(s.name).copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
                     if (s.running) {
                         val t = rememberInfiniteTransition(label = "step")
                         val a by t.animateFloat(0.35f, 1f, infiniteRepeatable(tween(650), RepeatMode.Reverse), label = "stepAlpha")
-                        Box(Modifier.size(7.dp).alpha(a).clip(CircleShape).background(RiftText))
-                    } else androidx.compose.material3.Text(stepIcon(s.name), color = if (s.ok) RiftMuted else RiftDnd, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Box(Modifier.size(7.dp).alpha(a).clip(CircleShape).background(stepTone(s.name)))
+                    } else androidx.compose.material3.Text(stepIcon(s.name), color = if (s.ok) stepTone(s.name) else RiftDnd, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.width(8.dp))
                 Text(if (s.ok || s.running) s.label else s.label + " — не вышло", color = if (s.ok || s.running) RiftText else RiftDnd, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)

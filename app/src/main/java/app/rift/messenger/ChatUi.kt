@@ -76,6 +76,8 @@ private val STICKER_RE = Regex("^\\[\\[sticker:(\\d+)]]$")
 private sealed interface ChatRow {
     data class Day(val label: String, val key: String) : ChatRow
     data class Msg(val message: MessengerMessage, val head: Boolean, val gallery: List<MessengerMessage>? = null) : ChatRow
+    /** Разделитель «Новое»: граница первого непрочитанного сообщения при первом просмотре. */
+    object New : ChatRow
 }
 
 /** Текст сообщения без имени файла, которое сайт кладёт в body вместе с вложением. */
@@ -88,13 +90,17 @@ private fun visibleBody(m: MessengerMessage): String = m.body.orEmpty().let { b 
 private fun isBareImage(m: MessengerMessage): Boolean =
     !m.deleted && m.kind != "system" && m.attachment?.isImage == true && visibleBody(m).isBlank() && m.replyTo == null && m.replyToId == null
 
-private fun buildRows(messages: List<MessengerMessage>, hidden: Set<String>): List<ChatRow> {
+private fun buildRows(messages: List<MessengerMessage>, hidden: Set<String>, newFromTs: Long = 0L): List<ChatRow> {
     val out = ArrayList<ChatRow>(messages.size + 8)
     var lastDay = ""
     var prev: MessengerMessage? = null
     for (m in messages) {
         if (m.id in hidden) continue
         val ts = m.createdAt ?: 0L
+        if (newFromTs > 0L && ts >= newFromTs && out.none { it is ChatRow.New }) {
+            // Черта «Новое» идёт после дневного разделителя, но перед самим сообщением.
+            out += ChatRow.New
+        }
         val day = if (ts > 0) formatDay(ts) else ""
         if (day.isNotEmpty() && day != lastDay) {
             out += ChatRow.Day(day, "day_$day"); lastDay = day; prev = null
@@ -163,11 +169,21 @@ internal fun ChatView(
         if (ok) viewModel.startDirectCall() else viewModel.showError("Для звонка нужен доступ к микрофону.")
     }
 
-    val canWrite = channel == null || channel.channelKind != "rules" || conversation.myRole in setOf("owner", "admin")
+    // Права канала: роли, переопределения и вид канала — закрытый канал больше не выглядит открытым.
+    val myRoles = remember(state.serverRoles, me?.roleIds, state.serverDetails?.conversation?.members) {
+        val meRow = state.serverDetails?.conversation?.members?.firstOrNull { it.id == me?.id } ?: conversation.members.firstOrNull { it.id == me?.id }
+        val ids = (meRow?.roleIds ?: me?.roleIds).orEmpty()
+        state.serverRoles.filter { it.id in ids }
+    }
+    val canWrite = remember(channel, myRoles, state.serverDetails?.conversation?.id) {
+        ChannelPerms.canSend(channel, myRoles, me?.id, conversation.myRole in setOf("owner", "admin") ||
+            conversation.members.firstOrNull { it.id == me?.id }?.role == "owner" ||
+            conversation.members.firstOrNull { it.id == me?.id }?.role == "admin")
+    }
     val visibleMessages = remember(state.messages, searchQuery, showSearch) {
         if (showSearch && searchQuery.isNotBlank()) state.messages.filter { it.body.orEmpty().contains(searchQuery, true) } else state.messages
     }
-    val rows = remember(visibleMessages, state.hiddenMessages) { buildRows(visibleMessages, state.hiddenMessages) }
+    val rows = remember(visibleMessages, state.hiddenMessages, state.newDividerAt) { buildRows(visibleMessages, state.hiddenMessages, state.newDividerAt ?: 0L) }
     val stickers = remember(state.stickers, state.myStickers) { (state.stickers + state.myStickers).associateBy { it.id } }
 
     Column(Modifier.fillMaxSize().background(RiftBg)) {
@@ -243,9 +259,10 @@ internal fun ChatView(
                     Modifier.align(Alignment.Center)
                 )
                 else -> LazyColumn(Modifier.fillMaxSize(), state = list, reverseLayout = true, contentPadding = PaddingValues(vertical = 8.dp)) {
-                    itemsIndexed(reversed, key = { _, r -> if (r is ChatRow.Msg) r.message.id else (r as ChatRow.Day).key }, contentType = { _, r -> r::class }) { _, row ->
+                    itemsIndexed(reversed, key = { _, r -> when (r) { is ChatRow.Msg -> r.message.id; is ChatRow.Day -> r.key; ChatRow.New -> "row_new" } }, contentType = { _, r -> r::class }) { _, row ->
                         when (row) {
                             is ChatRow.Day -> DaySeparator(row.label)
+                            ChatRow.New -> NewSeparator()
                             is ChatRow.Msg -> MessageItem(
                                 message = row.message, head = row.head, state = state, myNames = myNames, stickers = stickers,
                                 onProfile = onOpenProfile,
@@ -418,6 +435,16 @@ internal fun channelIcon(channel: Channel?): String = when {
     else -> "newchatV2/topic.svg"
 }
 
+/** Красная черта «НОВОЕ», как граница непрочитанного в MC-Messenger. */
+@Composable
+private fun NewSeparator() {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        HorizontalDivider(Modifier.weight(1f), color = RiftDnd.copy(alpha = 0.55f))
+        Text(tr("НОВОЕ"), color = RiftDnd, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp, modifier = Modifier.padding(horizontal = 10.dp))
+        HorizontalDivider(Modifier.weight(1f), color = RiftDnd.copy(alpha = 0.55f))
+    }
+}
+
 @Composable
 private fun DaySeparator(label: String) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -563,7 +590,7 @@ private fun AttachmentView(message: MessengerMessage, a: MessageAttachment, onOp
     }
 }
 
-private fun humanSize(b: Long): String = when {
+internal fun humanSize(b: Long): String = when {
     b >= 1_048_576 -> "%.1f МБ".format(b / 1_048_576f)
     b >= 1024 -> "%.0f КБ".format(b / 1024f)
     else -> "$b Б"

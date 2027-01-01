@@ -18,6 +18,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -342,11 +343,14 @@ internal fun MembersSheet(
 internal fun MemberRow(u: MessengerUser, roleColor: Color?, onClick: () -> Unit, onLongClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(8.dp)).pressable(onClick = onClick, onLongClick = onLongClick)
         .padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        FaceAvatar(u, 36.dp, showStatus = true, modifier = Modifier.then(if (!u.isOnline) Modifier else Modifier))
+        // Не в сети — лицо приглушено, как тусклые аватарки в списке участников MC-Messenger.
+        FaceAvatar(u, 36.dp, showStatus = true, modifier = Modifier.alpha(if (u.isOnline) 1f else 0.42f))
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             NameLine(u, u.shownName, color = roleColor ?: if (u.isOnline) RiftText else RiftMuted, fontSize = 14.sp)
-            Text(u.statusText?.takeIf { it.isNotBlank() } ?: presenceLabel(u), color = RiftText.copy(alpha = 0.62f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, style = TightStatus)
+            Text(u.statusText?.takeIf { it.isNotBlank() } ?: presenceLabel(u),
+                color = if (u.isOnline) RiftText.copy(alpha = 0.62f) else RiftMuted.copy(alpha = 0.8f),
+                fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, style = TightStatus)
         }
     }
 }
