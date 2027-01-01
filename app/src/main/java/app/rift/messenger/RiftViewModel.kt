@@ -13,6 +13,7 @@ import app.rift.messenger.data.Conversation
 import app.rift.messenger.data.MessengerMessage
 import app.rift.messenger.data.MessengerRepository
 import app.rift.messenger.data.MessengerUser
+import app.rift.messenger.data.ServerDetails
 import app.rift.messenger.security.TokenVault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,6 +31,7 @@ data class RiftUiState(
     val conversations: List<Conversation> = emptyList(),
     val friends: List<MessengerUser> = emptyList(),
     val activeConversation: Conversation? = null,
+    val serverDetails: ServerDetails? = null,
     val messages: List<MessengerMessage> = emptyList(),
     val selectedChannelId: String? = null,
     val search: String = "",
@@ -106,7 +108,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
                 me = meResult.getOrNull() ?: _state.value.me,
                 conversations = chatsResult.getOrNull().orEmpty(),
                 friends = friendsResult.getOrNull()?.friends.orEmpty(),
-                authenticated = chatsResult.isSuccess
+                authenticated = !vault.readToken().isNullOrBlank()
             )
             chatsResult.exceptionOrNull()?.let {
                 _state.value = _state.value.copy(error = it.message ?: "Не удалось загрузить переписки.")
@@ -115,12 +117,57 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openConversation(conversation: Conversation, channelId: String? = null) {
+        val isDirect = conversation.type == "dm" || conversation.peer != null
         _state.value = _state.value.copy(
             activeConversation = conversation,
+            serverDetails = null,
             selectedChannelId = channelId,
             messages = emptyList(),
             loading = true,
             error = null
+        )
+        viewModelScope.launch {
+            var chosenChannel = channelId
+            if (!isDirect) {
+                repository.loadServerDetails(conversation.id).onSuccess { details ->
+                    val textChannels = details.channels.channels
+                        .filter { it.kind == "text" }
+                        .sortedBy { it.position }
+                    val defaultChannel = textChannels.firstOrNull { it.slug == "general" }
+                        ?: textChannels.firstOrNull()
+                    if (chosenChannel == null) chosenChannel = defaultChannel?.id
+                    _state.value = _state.value.copy(
+                        serverDetails = details,
+                        selectedChannelId = chosenChannel
+                    )
+                }.onFailure {
+                    _state.value = _state.value.copy(
+                        error = it.message ?: "Не удалось загрузить каналы сообщества."
+                    )
+                }
+            }
+
+            repository.loadMessages(conversation.id, chosenChannel).onSuccess { messages ->
+                _state.value = _state.value.copy(
+                    selectedChannelId = chosenChannel,
+                    messages = messages.sortedBy { it.createdAt ?: 0L },
+                    loading = false
+                )
+            }.onFailure {
+                _state.value = _state.value.copy(
+                    loading = false,
+                    error = it.message ?: "Не удалось открыть переписку."
+                )
+            }
+        }
+    }
+
+    fun selectChannel(channelId: String) {
+        val conversation = _state.value.activeConversation ?: return
+        _state.value = _state.value.copy(
+            selectedChannelId = channelId,
+            messages = emptyList(),
+            loading = true
         )
         viewModelScope.launch {
             repository.loadMessages(conversation.id, channelId).onSuccess { messages ->
@@ -131,7 +178,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
             }.onFailure {
                 _state.value = _state.value.copy(
                     loading = false,
-                    error = it.message ?: "Не удалось открыть переписку."
+                    error = it.message ?: "Не удалось открыть канал."
                 )
             }
         }
