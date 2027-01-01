@@ -21,6 +21,7 @@ import app.rift.messenger.data.MessengerStickerPack
 import app.rift.messenger.data.ServerInvite
 import app.rift.messenger.data.ServerDetails
 import app.rift.messenger.data.MessengerVoiceUiState
+import app.rift.messenger.data.ServerRole
 import app.rift.messenger.voice.MessengerVoiceManager
 import app.rift.messenger.security.TokenVault
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +49,7 @@ data class RiftUiState(
     val outgoingRequests: List<MessengerUser> = emptyList(),
     val activeConversation: Conversation? = null,
     val serverDetails: ServerDetails? = null,
+    val serverRoles: List<ServerRole> = emptyList(),
     val messages: List<MessengerMessage> = emptyList(),
     val selectedChannelId: String? = null,
     val search: String = "",
@@ -258,6 +260,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
         _state.value = _state.value.copy(
             activeConversation = conversation,
             serverDetails = null,
+            serverRoles = emptyList(),
             selectedChannelId = channelId,
             messages = emptyList(),
             loading = true,
@@ -340,6 +343,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
         _state.value = _state.value.copy(
             activeConversation = null,
             serverDetails = null,
+            serverRoles = emptyList(),
             messages = emptyList(),
             selectedChannelId = null
         )
@@ -512,6 +516,59 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
                     _state.value = _state.value.copy(
                         me = me?.copy(presenceStatus = status)
                     )
+                }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+        }
+    }
+
+    fun loadServerRoles() {
+        val conversation = _state.value.activeConversation ?: return
+        if (conversation.peer != null) return
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, error = null)
+            repository.loadRoles(conversation.id)
+                .onSuccess { roles ->
+                    _state.value = _state.value.copy(serverRoles = roles.sortedByDescending { it.position })
+                }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+            _state.value = _state.value.copy(busy = false)
+        }
+    }
+
+    fun createServerRole(name: String, permissions: Map<String, Boolean>) {
+        val conversation = _state.value.activeConversation ?: return
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, error = null)
+            repository.createRole(
+                conversation.id,
+                mapOf(
+                    "name" to name.trim().take(32),
+                    "color" to "#99AAB5",
+                    "permissions" to permissions
+                )
+            ).onSuccess { loadServerRoles() }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+            _state.value = _state.value.copy(busy = false)
+        }
+    }
+
+    fun deleteServerRole(roleId: String) {
+        val conversation = _state.value.activeConversation ?: return
+        viewModelScope.launch {
+            repository.deleteRole(conversation.id, roleId)
+                .onSuccess { loadServerRoles() }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+        }
+    }
+
+    fun assignServerRole(userId: String, roleId: String) {
+        val conversation = _state.value.activeConversation ?: return
+        viewModelScope.launch {
+            repository.assignRole(conversation.id, userId, roleId)
+                .onSuccess {
+                    repository.loadServerDetails(conversation.id).onSuccess { details ->
+                        _state.value = _state.value.copy(serverDetails = details)
+                    }
                 }
                 .onFailure { _state.value = _state.value.copy(error = it.message) }
         }

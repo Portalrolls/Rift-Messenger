@@ -66,6 +66,7 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -102,6 +103,7 @@ import app.rift.messenger.auth.MicrosoftSignInManager
 import app.rift.messenger.data.Conversation
 import app.rift.messenger.data.MessengerMessage
 import app.rift.messenger.data.MessengerVoiceUiState
+import app.rift.messenger.data.ServerRole
 import app.rift.messenger.data.MessengerUser
 import app.rift.messenger.data.MessengerSticker
 import app.rift.messenger.data.Channel
@@ -1028,6 +1030,7 @@ private fun ChatScreen(
     var linkValue by remember(conversation.id) { mutableStateOf("") }
     var showChannels by remember { mutableStateOf(false) }
     var showMembers by remember { mutableStateOf(false) }
+    var showServerRoles by remember { mutableStateOf(false) }
     var inviteValue by remember { mutableStateOf<String?>(null) }
     val clipboard = LocalClipboardManager.current
 
@@ -1100,7 +1103,16 @@ private fun ChatScreen(
                 IconButton(onClick = { showChannels = true }) {
                     RiftSvgIcon(R.raw.upstream_topic, "Каналы", 18.dp)
                 }
-                IconButton(onClick = { showMembers = true }) {
+                IconButton(onClick = {
+                    viewModel.loadServerRoles()
+                    showServerRoles = true
+                }) {
+                    RiftSvgIcon(R.raw.upstream_server_settings, "Роли и права", 18.dp)
+                }
+                IconButton(onClick = {
+                    viewModel.loadServerRoles()
+                    showMembers = true
+                }) {
                     RiftSvgIcon(R.raw.upstream_show_users, "Участники", 18.dp)
                 }
             } else if (conversation.peer?.id != null) {
@@ -1372,7 +1384,19 @@ private fun ChatScreen(
     if (showMembers) {
         MemberListDialog(
             members = state.serverDetails?.conversation?.members.orEmpty(),
+            roles = state.serverRoles,
+            onAssignRole = viewModel::assignServerRole,
             onDismiss = { showMembers = false }
+        )
+    }
+
+    if (showServerRoles) {
+        ServerRolesDialog(
+            roles = state.serverRoles,
+            busy = state.busy,
+            onCreateRole = viewModel::createServerRole,
+            onDeleteRole = viewModel::deleteServerRole,
+            onDismiss = { showServerRoles = false }
         )
     }
 
@@ -1932,8 +1956,162 @@ private fun ChannelPickerDialog(
 }
 
 @Composable
+private fun ServerRolesDialog(
+    roles: List<ServerRole>,
+    busy: Boolean,
+    onCreateRole: (String, Map<String, Boolean>) -> Unit,
+    onDeleteRole: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var creating by remember { mutableStateOf(false) }
+    var roleName by remember { mutableStateOf("") }
+    var permissions by remember {
+        mutableStateOf(
+            mapOf(
+                "send_messages" to true,
+                "add_reactions" to true,
+                "attach_files" to true,
+                "connect" to true,
+                "speak" to true
+            )
+        )
+    }
+    var deletingRole by remember { mutableStateOf<ServerRole?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Роли и права", color = RiftText) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Роли сообщества", color = RiftMuted, fontSize = 11.sp)
+                if (roles.isEmpty()) {
+                    Text("Роли пока не загружены или у вас нет права их просматривать.", color = RiftMuted, fontSize = 12.sp)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 250.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(roles, key = { it.id }) { role ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(RiftPanelRaised)
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    Modifier.size(9.dp).clip(CircleShape).background(
+                                        runCatching { Color(android.graphics.Color.parseColor(role.color)) }
+                                            .getOrDefault(RiftMuted)
+                                    )
+                                )
+                                Spacer(Modifier.width(9.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(role.name, color = RiftText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        role.permissions.filterValues { it }.keys.take(3).joinToString().ifBlank { "Без разрешений" },
+                                        color = RiftMuted,
+                                        fontSize = 9.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                                IconButton(onClick = { deletingRole = role }, enabled = !busy) {
+                                    RiftSvgIcon(R.raw.upstream_delete, "Удалить роль", 16.dp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { creating = true }, enabled = !busy) {
+                Text("Создать роль", color = RiftRed)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Готово", color = RiftMuted) }
+        },
+        containerColor = RiftPanel
+    )
+
+    if (creating) {
+        AlertDialog(
+            onDismissRequest = { creating = false },
+            title = { Text("Новая роль", color = RiftText) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    OutlinedTextField(
+                        value = roleName,
+                        onValueChange = { roleName = it.take(32) },
+                        singleLine = true,
+                        label = { Text("Название") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = RiftText,
+                            unfocusedTextColor = RiftText,
+                            focusedBorderColor = RiftRed,
+                            unfocusedBorderColor = RiftBorder
+                        )
+                    )
+                    Text("Разрешения", color = RiftMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    listOf(
+                        "send_messages" to "Отправлять сообщения",
+                        "add_reactions" to "Ставить реакции",
+                        "attach_files" to "Прикреплять файлы",
+                        "connect" to "Подключаться к голосу",
+                        "speak" to "Говорить"
+                    ).forEach { (key, label) ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = permissions[key] == true,
+                                onCheckedChange = { enabled -> permissions = permissions + (key to enabled) }
+                            )
+                            Text(label, color = RiftText, fontSize = 11.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = roleName.isNotBlank() && !busy,
+                    onClick = {
+                        onCreateRole(roleName.trim(), permissions)
+                        creating = false
+                        roleName = ""
+                    }
+                ) { Text("Создать", color = RiftRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { creating = false }) { Text("Отмена", color = RiftMuted) }
+            },
+            containerColor = RiftPanel
+        )
+    }
+
+    if (deletingRole != null) {
+        AlertDialog(
+            onDismissRequest = { deletingRole = null },
+            title = { Text("Удалить роль?", color = RiftText) },
+            text = { Text("Роль «${deletingRole?.name}» будет удалена на сервере.", color = RiftMuted) },
+            confirmButton = {
+                TextButton(onClick = {
+                    deletingRole?.id?.let(onDeleteRole)
+                    deletingRole = null
+                }) { Text("Удалить", color = RiftRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingRole = null }) { Text("Отмена", color = RiftMuted) }
+            },
+            containerColor = RiftPanel
+        )
+    }
+}
+
+@Composable
 private fun MemberListDialog(
     members: List<MessengerUser>,
+    roles: List<ServerRole>,
+    onAssignRole: (String, String) -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -1945,12 +2123,39 @@ private fun MemberListDialog(
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(members, key = { it.id ?: it.username.orEmpty() }) { member ->
+                        var menu by remember(member.id) { mutableStateOf(false) }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             RiftAvatar(url = member.avatarUrl ?: member.skinUrl, label = member.username ?: "?", size = 34.dp)
                             Spacer(Modifier.width(9.dp))
-                            Column {
+                            Column(Modifier.weight(1f)) {
                                 Text(member.username ?: "Игрок", color = RiftText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                 Text(statusLabel(member.presenceStatus), color = RiftMuted, fontSize = 10.sp)
+                            }
+                            Box {
+                                IconButton(onClick = { menu = true }, enabled = roles.isNotEmpty() && member.id != null) {
+                                    RiftSvgIcon(R.raw.upstream_more_options, "Назначить роль", 18.dp)
+                                }
+                                DropdownMenu(
+                                    expanded = menu,
+                                    onDismissRequest = { menu = false },
+                                    modifier = Modifier.background(RiftPanel)
+                                ) {
+                                    Text(
+                                        "НАЗНАЧИТЬ РОЛЬ",
+                                        color = RiftMuted,
+                                        fontSize = 9.sp,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                    )
+                                    roles.forEach { role ->
+                                        DropdownMenuItem(
+                                            text = { Text(role.name, color = RiftText, fontSize = 12.sp) },
+                                            onClick = {
+                                                member.id?.let { onAssignRole(it, role.id) }
+                                                menu = false
+                                            }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
