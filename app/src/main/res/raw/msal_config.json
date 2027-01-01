@@ -1,0 +1,22 @@
+{
+  "client_id": "REPLACE_WITH_MICROSOFT_APPLICATION_CLIENT_ID",
+  "authorization_user_agent": "DEFAULT",
+  "redirect_uri": "msauth://app.rift.messenger/REPLACE_WITH_SIGNATURE_HASH",
+  "broker_redirect_uri_registered": false,
+  "account_mode": "MULTIPLE",
+  "authorities": [
+    {
+      "type": "AAD",
+      "authority_url": "https://login.microsoftonline.com/consumers",
+      "audience": {
+        "type": "PersonalMicrosoftAccount"
+      },
+      "default": true
+    }
+  ],
+  "logging": {
+    "pii_enabled": false,
+    "log_level": "WARNING",
+    "logcat_enabled": false
+  }
+}
