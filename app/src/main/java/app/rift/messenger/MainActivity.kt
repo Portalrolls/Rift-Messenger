@@ -89,12 +89,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -242,8 +242,27 @@ private fun RiftApp(
         }
     }
 
+    val lightTheme = RiftPrefs.theme == "light"
+    val hostView = androidx.compose.ui.platform.LocalView.current
+    LaunchedEffect(lightTheme) {
+        (hostView.context as? android.app.Activity)?.window?.let { w ->
+            androidx.core.view.WindowCompat.getInsetsController(w, hostView).apply {
+                isAppearanceLightStatusBars = lightTheme; isAppearanceLightNavigationBars = lightTheme
+            }
+        }
+    }
     MaterialTheme(
-        colorScheme = darkColorScheme(
+        colorScheme = if (lightTheme) lightColorScheme(
+            primary = RiftRed,
+            onPrimary = Color.White,
+            background = RiftBg,
+            onBackground = RiftText,
+            surface = RiftPanel,
+            onSurface = RiftText,
+            surfaceContainerHigh = RiftPanelRaised,
+            secondary = RiftBlue,
+            outline = RiftBorder
+        ) else darkColorScheme(
             primary = RiftRed,
             onPrimary = Color.White,
             background = RiftBg,
@@ -261,9 +280,10 @@ private fun RiftApp(
             large = RoundedCornerShape(12.dp)
         )
     ) {
+        Box(Modifier.fillMaxSize()) {
+        // Фон лежит под всем интерфейсом; панели при нём полупрозрачные.
+        WallpaperLayer()
         Surface(modifier = Modifier.fillMaxSize(), color = RiftBg) {
-            // Снег рисуется в фиксированном размере экрана, поэтому клавиатура не ускоряет его.
-            if (RiftPrefs.snow) Snow()
             if (!state.authenticated) {
                 SignInView(
                     busy = state.busy,
@@ -271,7 +291,8 @@ private fun RiftApp(
                     onMicrosoft = onSignIn,
                     onEly = viewModel::completeElySignIn,
                     onError = viewModel::showError,
-                    onDismissError = viewModel::dismissError
+                    onDismissError = viewModel::dismissError,
+                    savedAccounts = { SavedAccountsOnSignIn(viewModel) }
                 )
                 return@Surface
             }
@@ -365,6 +386,9 @@ private fun RiftApp(
                 },
                 containerColor = RiftPanel
             )
+        }
+        // Снег поверх всего интерфейса; Canvas не перехватывает касания.
+        if (RiftPrefs.snow) Snow()
         }
     }
 }

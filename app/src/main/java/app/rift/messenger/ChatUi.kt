@@ -72,8 +72,18 @@ private val STICKER_RE = Regex("^\\[\\[sticker:(\\d+)]]$")
 
 private sealed interface ChatRow {
     data class Day(val label: String, val key: String) : ChatRow
-    data class Msg(val message: MessengerMessage, val head: Boolean) : ChatRow
+    data class Msg(val message: MessengerMessage, val head: Boolean, val gallery: List<MessengerMessage>? = null) : ChatRow
 }
+
+/** Текст сообщения без имени файла, которое сайт кладёт в body вместе с вложением. */
+private fun visibleBody(m: MessengerMessage): String = m.body.orEmpty().let { b ->
+    val att = m.attachment
+    if (att != null && (b.trim() == att.name?.trim() || (att.isImage && Regex("^[^\\s/]+\\.(png|jpe?g|gif|webp|bmp|heic)$", RegexOption.IGNORE_CASE).matches(b.trim())))) "" else b
+}
+
+/** Фото без текста, которое можно склеить с соседними в одну карусель. */
+private fun isBareImage(m: MessengerMessage): Boolean =
+    !m.deleted && m.kind != "system" && m.attachment?.isImage == true && visibleBody(m).isBlank() && m.replyTo == null && m.replyToId == null
 
 private fun buildRows(messages: List<MessengerMessage>, hidden: Set<String>): List<ChatRow> {
     val out = ArrayList<ChatRow>(messages.size + 8)
@@ -87,6 +97,14 @@ private fun buildRows(messages: List<MessengerMessage>, hidden: Set<String>): Li
             out += ChatRow.Day(day, "day_$day"); lastDay = day; prev = null
         }
         val p = prev
+        // Сервер принимает одно вложение на сообщение, поэтому альбом — это серия фото подряд.
+        val last = out.lastOrNull() as? ChatRow.Msg
+        if (p != null && last != null && isBareImage(m) && isBareImage(last.message) && p.senderId == m.senderId &&
+            ((m.createdAt ?: 0) - (p.createdAt ?: 0)) <= 3 * 60_000) {
+            out[out.size - 1] = last.copy(gallery = (last.gallery ?: listOf(last.message)) + m)
+            prev = m
+            continue
+        }
         val head = p == null || p.senderId != m.senderId || m.replyTo != null || m.replyToId != null ||
             ((m.createdAt ?: 0) - (p.createdAt ?: 0)) > 7 * 60_000 || p.kind == "system"
         out += ChatRow.Msg(m, head)
@@ -131,7 +149,7 @@ internal fun ChatView(
     var showSearch by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var showPins by remember { mutableStateOf(false) }
-    var viewImage by remember { mutableStateOf<String?>(null) }
+    var viewGallery by remember { mutableStateOf<Pair<List<MessengerMessage>, Int>?>(null) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(viewModel::sendAttachment) }
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
@@ -220,7 +238,8 @@ internal fun ChatView(
                                 onProfile = onOpenProfile,
                                 onLongPress = { menuFor = row.message },
                                 onReact = { e -> viewModel.react(row.message.id, e) },
-                                onOpenImage = { viewImage = it },
+                                gallery = row.gallery,
+                                onOpenImage = { i -> viewGallery = (row.gallery ?: listOf(row.message)) to i },
                                 onReplyClick = {}
                             )
                         }
@@ -358,7 +377,14 @@ internal fun ChatView(
             dismissButton = { TextButton(onClick = { reporting = null }) { Text("Отмена", color = RiftMuted) } }
         )
     }
-    viewImage?.let { url -> ImageViewer(url) { viewImage = null } }
+    viewGallery?.let { (msgs, start) ->
+        val admin = conversation.myRole in setOf("owner", "admin", "moderator")
+        val items = msgs.mapNotNull { m ->
+            val a = m.attachment ?: return@mapNotNull null
+            GalleryItem(m.id, attachmentUrl(m, a), a.name, (m.senderId == me?.id || admin) && !m.deleted)
+        }
+        if (items.isNotEmpty()) GalleryViewer(items, start, onDelete = { ids -> ids.forEach(viewModel::deleteForEveryone) }) { viewGallery = null }
+    }
 }
 
 internal fun channelIcon(channel: Channel?): String = when {
@@ -388,16 +414,14 @@ private fun MessageItem(
     onProfile: (String) -> Unit,
     onLongPress: () -> Unit,
     onReact: (String) -> Unit,
-    onOpenImage: (String) -> Unit,
+    onOpenImage: (Int) -> Unit,
     onReplyClick: () -> Unit,
+    gallery: List<MessengerMessage>? = null,
 ) {
     val sender = state.person(message.senderId) ?: MessengerUser(id = message.senderId, username = message.senderUsername)
     val name = state.nameOf(message.senderId, message.senderUsername)
     // Сайт требует непустой body: при отправке файла туда кладётся имя файла — его не показываем.
-    val body = message.body.orEmpty().let { b ->
-        val att = message.attachment
-        if (att != null && (b.trim() == att.name?.trim() || (att.isImage && Regex("^[^\\s/]+\\.(png|jpe?g|gif|webp|bmp|heic)$", RegexOption.IGNORE_CASE).matches(b.trim())))) "" else b
-    }
+    val body = visibleBody(message)
     val mentioned = !message.deleted && (body.contains("@everyone") || body.contains("@here") ||
         myNames.any { body.contains("@$it", ignoreCase = true) } || (message.replyTo?.senderId != null && message.replyTo.senderId == state.me?.id))
     val roleColor = remember(sender.roleIds, state.serverRoles) {
@@ -450,7 +474,10 @@ private fun MessageItem(
                         }
                     }
                     if (message.editedAt != null && !message.deleted) Text("(изменено)", color = RiftFaint, fontSize = 10.sp)
-                    if (!message.deleted) message.attachment?.let { AttachmentView(message, it, onOpenImage) }
+                    if (!message.deleted) {
+                        if (gallery != null && gallery.size > 1) GalleryCarousel(gallery.mapNotNull { m -> m.attachment?.let { GalleryItem(m.id, attachmentUrl(m, it), it.name, false) } }, onOpenImage)
+                        else message.attachment?.let { AttachmentView(message, it) { onOpenImage(0) } }
+                    }
                     if (message.reactions.isNotEmpty()) {
                         Row(Modifier.padding(top = 4.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             message.reactions.forEach { r ->
@@ -480,17 +507,21 @@ internal fun StickerView(sticker: MessengerSticker, size: androidx.compose.ui.un
     } else AsyncImage(url, sticker.emoji.ifBlank { "Стикер" }, Modifier.size(size), contentScale = ContentScale.Fit)
 }
 
+private fun attachmentUrl(message: MessengerMessage, a: MessageAttachment): String =
+    resolveMessengerAssetUrl(a.url).ifBlank { messageAttachmentUrl(message.id, TokenVault.currentToken()) }
+
 @Composable
-private fun AttachmentView(message: MessengerMessage, a: MessageAttachment, onOpenImage: (String) -> Unit) {
-    val url = remember(message.id, a.url) {
-        resolveMessengerAssetUrl(a.url).ifBlank { messageAttachmentUrl(message.id, TokenVault.currentToken()) }
-    }
+private fun AttachmentView(message: MessengerMessage, a: MessageAttachment, onOpenImage: () -> Unit) {
+    val url = remember(message.id, a.url) { attachmentUrl(message, a) }
     val uri = LocalUriHandler.current
     Column(Modifier.padding(top = 6.dp)) {
         if (a.isImage) {
-            AsyncImage(url, "Изображение",
-                Modifier.widthIn(max = 300.dp).heightIn(max = 300.dp).clip(RoundedCornerShape(8.dp)).background(RiftPanel).clickable { onOpenImage(url) },
+            AsyncImage(url, tr("Изображение"),
+                Modifier.widthIn(max = 300.dp).heightIn(max = 300.dp).clip(RoundedCornerShape(8.dp)).background(RiftPanel).clickable { onOpenImage() },
                 contentScale = ContentScale.Fit)
+        } else if (!a.isVideo && looksLikeVoice(a.name, a.mime) || a.name?.startsWith("voice-message") == true) {
+            // Голосовое (voice-message.m4a, audio/mp4) — плеер прямо в ленте, а не ссылка на файл.
+            VoicePlayer(message.id, url)
         } else {
             Row(Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(8.dp)).background(RiftPanel).border(1.dp, RiftBorder, RoundedCornerShape(8.dp))
                 .clickable { runCatching { uri.openUri(url) } }.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {

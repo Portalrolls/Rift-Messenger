@@ -37,6 +37,7 @@ internal fun SignInView(
     onEly: (accessToken: String, skinUrl: String?, refreshToken: String?) -> Unit,
     onError: (String) -> Unit,
     onDismissError: () -> Unit,
+    savedAccounts: @Composable () -> Unit = {},
 ) {
     var elyOpen by remember { mutableStateOf(false) }
     var elyBusy by remember { mutableStateOf(false) }
@@ -73,7 +74,9 @@ internal fun SignInView(
                 }
             }
 
-            Spacer(Modifier.height(36.dp))
+            Spacer(Modifier.height(20.dp))
+            savedAccounts()
+            Spacer(Modifier.height(16.dp))
             Text("ПОДКЛЮЧЕНИЕ", color = RiftMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(RiftPanel).padding(3.dp)) {

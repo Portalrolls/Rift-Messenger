@@ -42,7 +42,49 @@ class TokenVault(context: Context) {
         get() = preferences.getString(KEY_GAME, null)
         set(value) { preferences.edit().putString(KEY_GAME, value).apply() }
 
+    /** Сохранённый аккаунт: полный снимок сессии, чтобы переключаться без повторного входа. */
+    data class SavedAccount(val id: String, val name: String, val provider: String, val token: String, val game: String?, val elyRefresh: String?)
+
+    fun accounts(): List<SavedAccount> = runCatching {
+        val arr = org.json.JSONArray(preferences.getString(KEY_ACCOUNTS, "[]"))
+        (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            SavedAccount(o.getString("id"), o.optString("name"), o.optString("provider", "microsoft"), o.getString("token"),
+                o.optString("game").ifBlank { null }, o.optString("ely").ifBlank { null })
+        }
+    }.getOrDefault(emptyList())
+
+    private fun writeAccounts(list: List<SavedAccount>) {
+        val arr = org.json.JSONArray()
+        list.forEach { a ->
+            arr.put(org.json.JSONObject().put("id", a.id).put("name", a.name).put("provider", a.provider).put("token", a.token)
+                .put("game", a.game.orEmpty()).put("ely", a.elyRefresh.orEmpty()))
+        }
+        preferences.edit().putString(KEY_ACCOUNTS, arr.toString()).apply()
+    }
+
+    /** Запомнить текущую сессию под игроком [id]. */
+    fun rememberCurrent(id: String, name: String) {
+        val token = readToken() ?: return
+        val entry = SavedAccount(id, name, provider ?: "microsoft", token, gameAccessToken, elyRefreshToken)
+        writeAccounts(listOf(entry) + accounts().filter { it.id != id })
+    }
+
+    fun forget(id: String) = writeAccounts(accounts().filter { it.id != id })
+
+    /** Сделать сохранённый аккаунт текущим. */
+    fun restore(id: String): Boolean {
+        val a = accounts().firstOrNull { it.id == id } ?: return false
+        clear()
+        saveToken(a.token)
+        provider = a.provider
+        a.game?.let { gameAccessToken = it }
+        a.elyRefresh?.let { elyRefreshToken = it }
+        return true
+    }
+
     companion object {
+        private const val KEY_ACCOUNTS = "saved_accounts"
         private const val KEY_GAME = "game_access_token"
         private const val KEY_TOKEN = "messenger_session_token"
         private const val KEY_PROVIDER = "messenger_provider"

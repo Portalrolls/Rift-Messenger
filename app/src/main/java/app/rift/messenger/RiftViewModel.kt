@@ -495,6 +495,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
             val chatsResult = repository.loadConversations()
             val friendsResult = repository.loadFriends()
 
+            meResult.getOrNull()?.let { u -> u.id?.let { id -> vault.rememberCurrent(id, u.shownName) } }
             _state.value = _state.value.copy(
                 loading = false,
                 me = meResult.getOrNull() ?: _state.value.me,
@@ -1346,7 +1347,44 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Аккаунты на устройстве (Microsoft и Ely.by), текущий — первым. */
+    fun savedAccounts(): List<app.rift.messenger.security.TokenVault.SavedAccount> = vault.accounts()
+
+    private fun dropSession() {
+        if (_state.value.isRecording) stopVoiceRecording(send = false)
+        if (voiceManagerDelegate.isInitialized()) voiceManager.resetSession()
+        reconnectJob?.cancel()
+        feedsJob?.cancel()
+        realtime?.close()
+        realtime = null
+        repository.signOut()
+    }
+
+    /** Переключиться на сохранённый аккаунт без повторного входа. */
+    fun switchAccount(id: String) {
+        if (_state.value.me?.id == id) return
+        val keep = _state.value
+        dropSession()
+        if (!vault.restore(id)) { _state.value = RiftUiState(favorites = keep.favorites, hiddenMessages = keep.hiddenMessages); return }
+        _state.value = RiftUiState(favorites = keep.favorites, hiddenMessages = keep.hiddenMessages, authenticated = true)
+        refreshAll()
+        refreshStickerInventory()
+        startRealtime()
+        startBackgroundFeeds()
+    }
+
+    /** Войти ещё в один аккаунт: текущий остаётся в списке сохранённых. */
+    fun addAccount() {
+        _state.value.me?.let { u -> u.id?.let { vault.rememberCurrent(it, u.shownName) } }
+        val keep = _state.value
+        dropSession()
+        _state.value = RiftUiState(favorites = keep.favorites, hiddenMessages = keep.hiddenMessages)
+    }
+
+    fun forgetAccount(id: String) = vault.forget(id)
+
     fun signOut() {
+        _state.value.me?.id?.let { vault.forget(it) }
         if (_state.value.isRecording) stopVoiceRecording(send = false)
         if (voiceManagerDelegate.isInitialized()) voiceManager.resetSession()
         reconnectJob?.cancel()

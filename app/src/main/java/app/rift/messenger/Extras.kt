@@ -1,5 +1,8 @@
 package app.rift.messenger
 
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import android.app.*
 import android.content.*
 
@@ -40,6 +43,14 @@ object RiftPrefs {
         private set
     var language by mutableStateOf("ru")
         private set
+    /** dark | light | oled */
+    var theme by mutableStateOf("dark")
+        private set
+    /** "" — без фона, "1".."8" — обои MC-Messenger, "img" / "video" — свой файл в filesDir. */
+    var wallpaper by mutableStateOf("")
+        private set
+    var wallpaperBlur by mutableStateOf(true)
+        private set
 
     fun init(context: Context) {
         val s = context.getSharedPreferences("rift_ui", Context.MODE_PRIVATE)
@@ -53,9 +64,15 @@ object RiftPrefs {
         messageSounds = s.getBoolean("message_sounds", true)
         uiScale = s.getFloat("ui_scale", 1f)
         language = s.getString("language", "ru") ?: "ru"
+        theme = s.getString("theme", "dark") ?: "dark"
+        wallpaper = s.getString("wallpaper", "") ?: ""
+        wallpaperBlur = s.getBoolean("wallpaper_blur", true)
     }
 
     fun pickScale(v: Float) { uiScale = v; store?.edit()?.putFloat("ui_scale", v)?.apply() }
+    fun pickTheme(v: String) { theme = v; store?.edit()?.putString("theme", v)?.apply() }
+    fun pickWallpaper(v: String) { wallpaper = v; store?.edit()?.putString("wallpaper", v)?.apply() }
+    fun pickWallpaperBlur(v: Boolean) { wallpaperBlur = v; store?.edit()?.putBoolean("wallpaper_blur", v)?.apply() }
     fun pickLanguage(v: String) { language = v; store?.edit()?.putString("language", v)?.apply() }
 
     private var savedPosts: Set<String> = emptySet()
@@ -151,22 +168,60 @@ private fun ColorPicker(close: () -> Unit) {
     val start = remember { FloatArray(3).also { android.graphics.Color.colorToHSV(RiftPrefs.accent.toArgb(), it) } }
     var hue by remember { mutableFloatStateOf(start[0]) }
     var saturation by remember { mutableFloatStateOf(start[1]) }
-    var value by remember { mutableFloatStateOf(start[2]) }
+    var value by remember { mutableFloatStateOf(start[2].coerceAtLeast(0.3f)) }
     val color = Color.hsv(hue, saturation, value)
+    val hex = "#%06X".format(color.toArgb() and 0xFFFFFF)
     AlertDialog(
         onDismissRequest = close,
-        title = { Text("Свой цвет") },
+        containerColor = RiftPanel,
+        title = { Text("Свой цвет", color = RiftText, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) },
         text = {
-            Column {
-                Box(Modifier.fillMaxWidth().height(48.dp).background(color))
-                Text("Оттенок"); Slider(hue, { hue = it }, valueRange = 0f..360f)
-                Text("Насыщенность"); Slider(saturation, { saturation = it })
-                Text("Яркость"); Slider(value, { value = it }, valueRange = 0.3f..1f)
+            Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Box(Modifier.size(44.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp)).background(color))
+                    androidx.compose.foundation.layout.Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(hex, color = RiftText, fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                        Text("Цвет акцента", color = RiftMuted, fontSize = 12.sp)
+                    }
+                }
+                Text("Оттенок", color = RiftMuted, fontSize = 12.sp)
+                GradientSlider(hue / 360f, { hue = it * 360f }, (0..6).map { Color.hsv((it * 60f) % 360f, 1f, 1f) }, Color.hsv(hue, 1f, 1f))
+                Text("Насыщенность", color = RiftMuted, fontSize = 12.sp)
+                GradientSlider(saturation, { saturation = it }, listOf(Color.hsv(hue, 0f, value), Color.hsv(hue, 1f, value)), color)
+                Text("Яркость", color = RiftMuted, fontSize = 12.sp)
+                GradientSlider((value - 0.3f) / 0.7f, { value = 0.3f + it * 0.7f }, listOf(Color.hsv(hue, saturation, 0.3f), Color.hsv(hue, saturation, 1f)), color)
             }
         },
-        confirmButton = { TextButton({ RiftPrefs.pickAccent(color); close() }) { Text("Выбрать") } },
-        dismissButton = { TextButton(close) { Text("Отмена") } }
+        confirmButton = { TextButton({ RiftPrefs.pickAccent(color); close() }) { Text("Выбрать", color = color) } },
+        dismissButton = { TextButton(close) { Text("Отмена", color = RiftMuted) } }
     )
+}
+
+/** Ползунок с цветной дорожкой: видно, какой цвет получится в каждой точке. */
+@Composable
+private fun GradientSlider(fraction: Float, onChange: (Float) -> Unit, colors: List<Color>, thumb: Color) {
+    val f = fraction.coerceIn(0f, 1f)
+    androidx.compose.foundation.Canvas(
+        Modifier.fillMaxWidth().height(28.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { onChange((it.x / size.width).coerceIn(0f, 1f)) }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures { change, _ -> change.consume(); onChange((change.position.x / size.width).coerceIn(0f, 1f)) }
+            }
+    ) {
+        val r = size.height / 2f
+        val trackH = 12.dp.toPx()
+        val top = (size.height - trackH) / 2f
+        drawRoundRect(androidx.compose.ui.graphics.Brush.horizontalGradient(colors, startX = r, endX = size.width - r),
+            topLeft = androidx.compose.ui.geometry.Offset(0f, top), size = androidx.compose.ui.geometry.Size(size.width, trackH),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(trackH / 2f))
+        val cx = r + f * (size.width - 2 * r)
+        val center = androidx.compose.ui.geometry.Offset(cx, size.height / 2f)
+        drawCircle(Color.White, r - 1.dp.toPx(), center)
+        drawCircle(thumb, r - 4.dp.toPx(), center)
+    }
 }
 
 @Composable

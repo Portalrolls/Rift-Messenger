@@ -159,11 +159,12 @@ internal fun AppSettingsScreen(state: RiftUiState, viewModel: RiftViewModel, onB
                     Text("+", color = RiftMuted, fontSize = 18.sp)
                 }
             }
+            ThemeAndWallpaper(onError = viewModel::showError)
             ToggleRow("Анимации интерфейса", "Плавные переходы между экранами", RiftPrefs.animations) { RiftPrefs.toggle("animations", it) }
             ToggleRow("Новогодний режим", "Снег поверх интерфейса", RiftPrefs.snow) { RiftPrefs.toggle("snow", it) }
             SectionLabel("Интерфейс клиента", Modifier.padding(top = 8.dp))
             SettingsCard("Язык интерфейса", "Вы можете помочь с переводом Rift Messenger: создайте PR с нужным языком в репозитории.") {
-                Box(Modifier.width(140.dp)) { SelectField(listOf("ru" to "Русский"), RiftPrefs.language, RiftPrefs::pickLanguage) }
+                Box(Modifier.width(140.dp)) { SelectField(L10n.languages, RiftPrefs.language, RiftPrefs::pickLanguage) }
             }
             SettingsCard("Масштаб интерфейса", "Размер текста и элементов на страницах") {}
             ScaleDots()
@@ -175,7 +176,8 @@ internal fun AppSettingsScreen(state: RiftUiState, viewModel: RiftViewModel, onB
             ToggleRow("Звуки сообщений", "Отправка и новые сообщения", RiftPrefs.messageSounds) { RiftPrefs.toggle("message_sounds", it) }
             SectionLabel("Уведомления", Modifier.padding(top = 8.dp))
             ToggleRow("Уведомления", "Сообщения, упоминания и звонки", RiftPrefs.notifications) { RiftPrefs.toggle("notifications", it) }
-            SectionLabel("Аккаунт", Modifier.padding(top = 8.dp))
+            SectionLabel("Аккаунты", Modifier.padding(top = 8.dp))
+            AccountsSection(state, viewModel)
             PillButton("Выйти из аккаунта", danger = true, modifier = Modifier.fillMaxWidth()) { confirmOut = true }
             Text("Rift Messenger · MC-Messenger для Android", color = RiftFaint, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
         }

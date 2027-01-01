@@ -159,6 +159,9 @@ internal class SkinStage {
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 internal fun SkinStage3D(stage: SkinStage, modifier: Modifier) {
+    // Новогодний режим: 3D-шапка на голове, как winterHat в клиенте.
+    val hat = RiftPrefs.snow
+    LaunchedEffect(hat, stage.ready) { if (stage.ready) stage.run("rift.winterHat($hat)") }
     AndroidView(modifier = modifier, factory = { ctx ->
         WebView(ctx).apply {
             setBackgroundColor(0xFF2A2426.toInt())

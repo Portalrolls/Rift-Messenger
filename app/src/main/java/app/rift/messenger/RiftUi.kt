@@ -51,20 +51,27 @@ import coil3.request.ImageRequest
 import coil3.request.transformations
 import coil3.size.Size
 
-// Палитра MC-Messenger (тёмная, без свечений и градиентов).
-internal val RiftBg = Color(0xFF121316)
-internal val RiftPanel = Color(0xFF1C1D21)
-internal val RiftPanelRaised = Color(0xFF2B2D32)
-internal val RiftPanelSoft = Color(0xFF232428)
-internal val RiftText = Color(0xFFF2F3F5)
-internal val RiftMuted = Color(0xFF949BA4)
-internal val RiftFaint = Color(0xFF6D727A)
+// Палитра MC-Messenger без свечений и градиентов. Тема: тёмная (по умолчанию), светлая, OLED.
+// При включённом фоне панели полупрозрачные, чтобы обои проступали за интерфейсом.
+internal class RiftPalette(val bg: Long, val panel: Long, val raised: Long, val soft: Long, val text: Long, val muted: Long, val faint: Long, val border: Long)
+internal val PaletteDark = RiftPalette(0xFF121316, 0xFF1C1D21, 0xFF2B2D32, 0xFF232428, 0xFFF2F3F5, 0xFF949BA4, 0xFF6D727A, 0xFF26272C)
+internal val PaletteLight = RiftPalette(0xFFF2F3F5, 0xFFFFFFFF, 0xFFE3E5E8, 0xFFEBEDEF, 0xFF060607, 0xFF4E5058, 0xFF80848E, 0xFFD9DADE)
+internal val PaletteOled = RiftPalette(0xFF000000, 0xFF0A0A0B, 0xFF1A1B1E, 0xFF111214, 0xFFF2F3F5, 0xFF949BA4, 0xFF6D727A, 0xFF1A1B1E)
+internal val riftPalette: RiftPalette get() = when (RiftPrefs.theme) { "light" -> PaletteLight; "oled" -> PaletteOled; else -> PaletteDark }
+private fun glass(c: Long, a: Float): Color = if (RiftPrefs.wallpaper.isEmpty()) Color(c) else Color(c).copy(alpha = a)
+internal val RiftBg get() = glass(riftPalette.bg, 0.55f)
+internal val RiftPanel get() = glass(riftPalette.panel, 0.78f)
+internal val RiftPanelRaised get() = glass(riftPalette.raised, 0.86f)
+internal val RiftPanelSoft get() = glass(riftPalette.soft, 0.8f)
+internal val RiftText get() = Color(riftPalette.text)
+internal val RiftMuted get() = Color(riftPalette.muted)
+internal val RiftFaint get() = Color(riftPalette.faint)
 internal val RiftRed get() = RiftPrefs.accent
 internal val RiftBlue = Color(0xFF3BA5EC)
 internal val RiftOnline = Color(0xFF3BA55D)
 internal val RiftIdle = Color(0xFFF0B232)
 internal val RiftDnd = Color(0xFFED4245)
-internal val RiftBorder = Color(0xFF26272C)
+internal val RiftBorder get() = Color(riftPalette.border)
 internal val RiftMention = Color(0xFFF0B232)
 
 internal val Nekst = FontFamily(
@@ -305,7 +312,7 @@ internal fun ActionSheet(
 
 @Composable
 internal fun SectionLabel(text: String, modifier: Modifier = Modifier, color: Color = RiftMuted) {
-    Text(text.uppercase(), color = color, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.3.sp,
+    Text(tr(text).uppercase(), color = color, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.3.sp,
         modifier = modifier.padding(horizontal = 12.dp, vertical = 6.dp))
 }
 
@@ -336,7 +343,7 @@ internal fun PillButton(text: String, modifier: Modifier = Modifier, primary: Bo
         modifier.clip(RoundedCornerShape(8.dp)).background(bg).clickable(enabled = enabled) { Sounds.tap(); onClick() }
             .padding(horizontal = 14.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
-    ) { Text(text, color = if (enabled) Color.White else RiftMuted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
+    ) { Text(text, color = if (!enabled) RiftMuted else if (primary || danger) Color.White else RiftText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
 }
 
 private val mentionRegex = Regex("@[\\p{L}0-9_.\\-]{2,32}|https?://[^\\s]+|\\*\\*[^*]+\\*\\*|\\|\\|[^|]+\\|\\||`[^`]+`")
