@@ -51,6 +51,11 @@ class MessengerRepository(
         gson.fromJson(data, Conversation::class.java)
     }
 
+    suspend fun markConversationRead(conversationId: String): Result<Unit> = apiCall {
+        requireJson(api.markConversationRead(conversationId))
+        Unit
+    }
+
     suspend fun loadMessages(
         conversationId: String,
         channelId: String? = null,
