@@ -129,14 +129,13 @@ private fun ServerRail(
             }
         }
         RailItem(selected = false, onClick = onCreate) {
-            // Как в клиенте: зелёная обводка, внутри белый круг и зелёный «+».
-            Box(Modifier.fillMaxSize().background(RiftPanelRaised).border(2.dp, RiftOnline, CircleShape), contentAlignment = Alignment.Center) {
-                androidx.compose.foundation.Canvas(Modifier.size(24.dp)) {
-                    drawCircle(Color.White)
+            // Просто зелёный «+» по центру, без обводки и подложки-круга.
+            Box(Modifier.fillMaxSize().background(RiftPanelRaised), contentAlignment = Alignment.Center) {
+                androidx.compose.foundation.Canvas(Modifier.size(20.dp)) {
                     val w = size.width
-                    val stroke = w * 0.1f
-                    drawLine(RiftOnline, androidx.compose.ui.geometry.Offset(w / 2, w * 0.22f), androidx.compose.ui.geometry.Offset(w / 2, w * 0.78f), stroke, androidx.compose.ui.graphics.StrokeCap.Round)
-                    drawLine(RiftOnline, androidx.compose.ui.geometry.Offset(w * 0.22f, w / 2), androidx.compose.ui.geometry.Offset(w * 0.78f, w / 2), stroke, androidx.compose.ui.graphics.StrokeCap.Round)
+                    val stroke = 2.6.dp.toPx()
+                    drawLine(RiftOnline, androidx.compose.ui.geometry.Offset(w / 2, stroke), androidx.compose.ui.geometry.Offset(w / 2, w - stroke), stroke, androidx.compose.ui.graphics.StrokeCap.Round)
+                    drawLine(RiftOnline, androidx.compose.ui.geometry.Offset(stroke, w / 2), androidx.compose.ui.geometry.Offset(w - stroke, w / 2), stroke, androidx.compose.ui.graphics.StrokeCap.Round)
                 }
             }
         }
@@ -216,7 +215,7 @@ private fun DirectPanel(
                 Column(Modifier.weight(1f)) {
                     NameLine(peer, peer?.shownName ?: conv.title ?: "Группа", color = if (conv.unreadCount > 0) RiftText else RiftText.copy(alpha = 0.9f), fontSize = 14.sp)
                     val sub = peer?.statusText?.takeIf { it.isNotBlank() } ?: peer?.let { presenceLabel(it) } ?: "${conv.members.size} участников"
-                    Text(sub, color = RiftMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(sub, color = RiftText.copy(alpha = 0.62f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, style = TightStatus)
                 }
                 if (conv.unreadCount > 0) Box(Modifier.clip(CircleShape).background(RiftDnd).padding(horizontal = 6.dp, vertical = 1.dp)) {
                     Text(conv.unreadCount.coerceAtMost(99).toString(), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -461,8 +460,9 @@ internal fun UserBar(state: RiftUiState, viewModel: RiftViewModel, onOpenProfile
             FaceAvatar(me, 34.dp, showStatus = true)
             Spacer(Modifier.width(8.dp))
             Column {
-                Text(me.shownName, color = RiftText, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (invisible) "Невидимый" else presenceLabel(me), color = RiftMuted, fontSize = 11.sp, maxLines = 1)
+                Text(me.shownName, color = RiftText, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, style = TightName)
+                Spacer(Modifier.height(1.dp))
+                Text(if (invisible) "Невидимый" else presenceLabel(me), color = RiftText.copy(alpha = 0.62f), fontSize = 12.sp, maxLines = 1, style = TightStatus)
             }
         }
         // Работают всегда: в звонке сразу, вне звонка — применятся при входе в голосовой.

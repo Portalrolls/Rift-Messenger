@@ -475,7 +475,7 @@ private fun TagTab(conversation: Conversation) {
                         Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(if (id == icon) RiftPanelRaised else RiftPanel)
                             .then(if (id == icon) Modifier.border(1.dp, RiftRed, RoundedCornerShape(8.dp)) else Modifier)
                             .clickable(enabled = unlocked) { icon = id }, contentAlignment = Alignment.Center) {
-                            McIcon(asset, 20.dp, tint = null)
+                            TagIcon(asset, 20.dp, tone = hexColor(color))
                         }
                     }
                 }
@@ -483,7 +483,7 @@ private fun TagTab(conversation: Conversation) {
         }
         ColorField("Цвет", color, { color = it }, enabled = unlocked)
         Row(Modifier.clip(RoundedCornerShape(6.dp)).background(RiftPanelRaised).padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            McIcon(icons.firstOrNull { it.first == icon }?.second ?: "badges/discord/guilds/1.svg", 16.dp, tint = hexColor(color))
+            TagIcon(icons.firstOrNull { it.first == icon }?.second ?: "badges/discord/guilds/1.svg", 16.dp, tone = hexColor(color))
             Spacer(Modifier.width(5.dp))
             Text(name.ifBlank { "ТЕГ" }, color = RiftText, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         }

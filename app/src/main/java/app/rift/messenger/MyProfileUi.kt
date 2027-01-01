@@ -141,7 +141,7 @@ internal fun AppSettingsScreen(state: RiftUiState, viewModel: RiftViewModel, onB
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(me.shownName, color = RiftText, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                        Text(presenceLabel(me), color = RiftMuted, fontSize = 12.sp)
+                        Text(presenceLabel(me), color = RiftText.copy(alpha = 0.62f), fontSize = 12.sp, style = TightStatus)
                     }
                     Text("›", color = RiftFaint, fontSize = 18.sp)
                 }

@@ -15,6 +15,13 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -214,7 +221,6 @@ internal fun SkinsScreen(state: RiftUiState, viewModel: RiftViewModel, onBack: (
     var capeId by remember { mutableStateOf<String?>(null) }
     var shot by remember { mutableStateOf<String?>(null) }
     var anim by remember { mutableStateOf("idle") }
-    var animOpen by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     var openWeb by remember { mutableStateOf<String?>(null) }
@@ -274,63 +280,77 @@ internal fun SkinsScreen(state: RiftUiState, viewModel: RiftViewModel, onBack: (
                 McIcon("icons/refresh.svg", 18.dp, tint = RiftMuted, description = "Обновить")
             }
         }
-        // Сцена
-        Box(Modifier.fillMaxWidth().weight(1f).background(Color(0xFF2A2426))) {
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+        val density = LocalDensity.current
+        val peekPx = with(density) { 150.dp.toPx() }
+        val maxPx = with(density) { (maxHeight * 0.8f).toPx() }.coerceAtLeast(peekPx)
+        val sheet = remember { Animatable(0f) }
+        LaunchedEffect(peekPx) { if (sheet.value < peekPx) sheet.snapTo(peekPx) }
+        fun settle(velocity: Float) {
+            val target = when {
+                velocity < -900f -> maxPx
+                velocity > 900f -> peekPx
+                sheet.value > (peekPx + maxPx) / 2 -> maxPx
+                else -> peekPx
+            }
+            scope.launch { sheet.animateTo(target, spring(dampingRatio = 0.9f, stiffness = 500f)) }
+        }
+        val drag = rememberDraggableState { d -> scope.launch { sheet.snapTo((sheet.value - d).coerceIn(peekPx, maxPx)) } }
+        val sheetDp = with(density) { sheet.value.coerceAtLeast(peekPx).toDp() }
+        // Сцена: занимает всё место над свернутой панелью, модель ничем не перекрыта.
+        Box(Modifier.fillMaxWidth().height(maxHeight - 136.dp).background(Color(0xFF2A2426))) {
             SkinStage3D(stage, Modifier.fillMaxSize())
             if (!stage.ready) CircularProgressIndicator(Modifier.align(Alignment.Center).size(28.dp), color = RiftMuted, strokeWidth = 2.dp)
-            Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Потяните пальцем, чтобы повернуть", color = RiftFaint, fontSize = 11.sp)
-                Spacer(Modifier.height(6.dp))
-                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SHOTS.forEach { (id, label) ->
-                        val on = shot == id
-                        Box(Modifier.clip(RoundedCornerShape(6.dp)).background(if (on) RiftPanelRaised else Color(0xFF17181B))
-                            .clickable { shot = id; stage.shot(id) }.padding(horizontal = 14.dp, vertical = 7.dp)) {
-                            Text(label, color = if (on) RiftText else RiftMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        }
+            Row(Modifier.align(Alignment.TopCenter).padding(top = 8.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SHOTS.forEach { (id, label) ->
+                    val on = shot == id
+                    Box(Modifier.clip(RoundedCornerShape(6.dp)).background(if (on) RiftPanelRaised else Color(0xCC17181B))
+                        .clickable { shot = id; stage.shot(id) }.padding(horizontal = 14.dp, vertical = 7.dp)) {
+                        Text(label, color = if (on) RiftText else RiftMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
-                Spacer(Modifier.height(6.dp))
-                Box {
-                    Row(Modifier.width(230.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF17181B)).clickable { animOpen = true }
-                        .padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (shot != null) SHOTS.first { it.first == shot }.second else ANIMS.first { it.first == anim }.second,
-                            color = RiftText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        Text(if (animOpen) "˄" else "˅", color = RiftMuted, fontSize = 12.sp)
-                    }
-                    DropdownMenu(animOpen, onDismissRequest = { animOpen = false }, modifier = Modifier.background(Color(0xFF17181B)).heightIn(max = 320.dp)) {
-                        ANIMS.forEach { (id, label) ->
-                            val on = shot == null && anim == id
-                            DropdownMenuItem(text = { Text(label, color = if (on) RiftText else RiftMuted, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal) },
-                                onClick = { anim = id; shot = null; stage.anim(id); animOpen = false },
-                                modifier = if (on) Modifier.background(RiftPanelRaised) else Modifier)
-                        }
-                    }
+            }
+            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Потяните, чтобы повернуть", color = RiftFaint, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                Box(Modifier.width(190.dp)) {
+                    SelectField(ANIMS, anim, onChange = { id -> anim = id; shot = null; stage.anim(id) }, title = "Анимация")
                 }
             }
         }
-        // Применить
-        Row(Modifier.fillMaxWidth().background(RiftPanel).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(if (selectedId == "account") "Текущий скин аккаунта" else "Выбран новый скин", color = RiftText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Text(status ?: if (provider == "ely") "Аккаунт Ely.by" else "Аккаунт Microsoft", color = RiftMuted, fontSize = 11.sp, maxLines = 2)
-            }
-            if (openWeb != null) PillButton("Открыть Ely.by", modifier = Modifier.padding(end = 6.dp)) {
-                runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(openWeb))) }
-            }
-            PillButton(if (busy) "Применяем…" else "Применить", primary = true, enabled = !busy && selected != null && selectedId != "account") {
-                val png = selected ?: return@PillButton
-                busy = true; status = null; openWeb = null
-                scope.launch {
-                    val r = viewModel.applySkin(png, isSlimSkin(png))
-                    busy = false; status = r.message; openWeb = r.openWeb
-                    if (r.ok) { account = png; selectedId = "account" }
+        // Панель снизу: тянется вверх за ручку, как лист.
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(sheetDp)
+            .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)).background(RiftPanel)) {
+            Column(Modifier.fillMaxWidth().draggable(drag, Orientation.Vertical, onDragStopped = { v -> settle(v) })
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                    scope.launch { sheet.animateTo(if (sheet.value > (peekPx + maxPx) / 2) peekPx else maxPx, spring(dampingRatio = 0.9f, stiffness = 500f)) }
+                }) {
+                Box(Modifier.fillMaxWidth().padding(top = 7.dp, bottom = 3.dp), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(width = 36.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(RiftBorder))
+                }
+            // Применить
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(if (selectedId == "account") "Текущий скин аккаунта" else "Выбран новый скин", color = RiftText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text(status ?: if (provider == "ely") "Аккаунт Ely.by" else "Аккаунт Microsoft", color = RiftMuted, fontSize = 11.sp, maxLines = 2)
+                }
+                if (openWeb != null) PillButton("Открыть Ely.by", modifier = Modifier.padding(end = 6.dp)) {
+                    runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(openWeb))) }
+                }
+                PillButton(if (busy) "Применяем…" else "Применить", primary = true, enabled = !busy && selected != null && selectedId != "account") {
+                    val png = selected ?: return@PillButton
+                    busy = true; status = null; openWeb = null
+                    scope.launch {
+                        val r = viewModel.applySkin(png, isSlimSkin(png))
+                        busy = false; status = r.message; openWeb = r.openWeb
+                        if (r.ok) { account = png; selectedId = "account" }
+                    }
                 }
             }
-        }
-        // Вкладки
-        Column(Modifier.fillMaxWidth().weight(1f).background(RiftPanel).padding(horizontal = 10.dp)) {
-            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp).clip(RoundedCornerShape(10.dp)).background(RiftBg).padding(3.dp)) {
+            }
+            // Вкладки
+            Column(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 10.dp)) {
+            Row(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 8.dp).clip(RoundedCornerShape(10.dp)).background(RiftBg).padding(3.dp)) {
                 listOf("Мои скины", "Мои плащи", "Каталог").forEachIndexed { i, t ->
                     Box(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(if (tab == i) RiftPanelRaised else Color.Transparent)
                         .clickable { tab = i }.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
@@ -382,6 +402,8 @@ internal fun SkinsScreen(state: RiftUiState, viewModel: RiftViewModel, onBack: (
                     val s = SkinStore.add(ctx, "Скин из каталога", png); mine = SkinStore.list(ctx); show(png, s.id); toast("Добавлено в «Мои скины»")
                 })
             }
+        }
+        }
         }
     }
 }

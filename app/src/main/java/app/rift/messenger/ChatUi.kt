@@ -175,7 +175,7 @@ internal fun ChatView(
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f).clickable { peer.id?.let(onOpenProfile) }) {
                     NameLine(peer, title, fontSize = 15.sp)
-                    Text(presenceLabel(peer), color = RiftMuted, fontSize = 11.sp, maxLines = 1)
+                    Text(presenceLabel(peer), color = RiftText.copy(alpha = 0.62f), fontSize = 12.sp, maxLines = 1, style = TightStatus)
                 }
                 IconButton(onClick = { callPermission.launch(Manifest.permission.RECORD_AUDIO) }) { McIcon("newchatV2/call.svg", 19.dp, tint = RiftText, description = "Позвонить") }
             } else {

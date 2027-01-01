@@ -10,6 +10,8 @@ import retrofit2.http.POST
 import retrofit2.http.Path
 import retrofit2.http.Query
 
+// Без этой аннотации Kotlin превращает Map<String, Any> в Map<String, ?>, и Retrofit отклоняет метод.
+@JvmSuppressWildcards
 interface MessengerApi {
     @POST("api/messenger/session")
     suspend fun createSession(@Body request: SessionRequest): Response<JsonElement>

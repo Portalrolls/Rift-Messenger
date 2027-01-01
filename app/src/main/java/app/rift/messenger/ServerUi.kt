@@ -131,7 +131,8 @@ internal fun ServerPanel(
                                 if (ch.isVoice) { pendingVoice = ch.id; voicePermission.launch(Manifest.permission.RECORD_AUDIO) }
                                 else onOpenChannel(ch.id)
                             },
-                            onLongClick = { menuFor = ch }
+                            onLongClick = { menuFor = ch },
+                            onOpenChat = { onOpenChannel(ch.id) }
                         )
                     }
                 }
@@ -143,6 +144,7 @@ internal fun ServerPanel(
         ActionSheet(title = (if (ch.isVoice) "" else "# ") + ch.name, onDismiss = { menuFor = null }, actions = buildList {
             add(SheetAction("Пометить как прочитанное", "newchatV2/MenuIcons/markAsRead.svg") { viewModel.markRead(conversation.id) })
             if (ch.isVoice) add(SheetAction("Подключиться", "newchatV2/MenuIcons/voice-join.svg") { pendingVoice = ch.id; voicePermission.launch(Manifest.permission.RECORD_AUDIO) })
+            if (ch.isVoice) add(SheetAction("Чат канала", "newchatV2/chat.svg") { onOpenChannel(ch.id) })
             add(SheetAction("Пригласить на канал", "newchatV2/invite.svg") { viewModel.createInvite { inviteLink = it } })
             add(SheetAction(if (ch.id in state.pinnedChannels) "Открепить канал" else "Закрепить канал вверху", "newchatV2/pin.svg") { viewModel.toggleChannelFlag("pin", ch.id) })
             add(SheetAction("Копировать ссылку", "newchatV2/MenuIcons/copy-link.svg") {
@@ -220,7 +222,7 @@ internal fun ServerPanel(
 private fun ChannelRow(
     channel: Channel, selected: Boolean, muted: Boolean, voiceHere: Boolean,
     voice: MessengerVoiceUiState, people: Map<String, MessengerUser>,
-    onClick: () -> Unit, onLongClick: () -> Unit,
+    onClick: () -> Unit, onLongClick: () -> Unit, onOpenChat: () -> Unit = {},
 ) {
     Column {
         Row(
@@ -240,6 +242,9 @@ private fun ChannelRow(
                 Text("${channel.members.size}/$limit", color = RiftMuted, fontSize = 11.sp,
                     modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(RiftBg).padding(horizontal = 5.dp, vertical = 1.dp))
             }
+            // Текстовая ветка голосового канала: переписка открывается без входа в голос, как в MC-Messenger.
+            if (channel.isVoice) Box(Modifier.padding(start = 6.dp).size(28.dp).clip(RoundedCornerShape(6.dp)).clickable(onClick = onOpenChat),
+                contentAlignment = Alignment.Center) { McIcon("newchatV2/chat.svg", 15.dp, tint = if (selected) RiftText else RiftMuted, description = tr("Чат канала")) }
         }
         if (channel.isVoice) {
             val inside = if (voiceHere) voice.participants.map { p -> people[p.userId] ?: MessengerUser(id = p.userId, username = p.username) } else channel.members
@@ -331,7 +336,7 @@ internal fun MemberRow(u: MessengerUser, roleColor: Color?, onClick: () -> Unit,
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             NameLine(u, u.shownName, color = roleColor ?: if (u.isOnline) RiftText else RiftMuted, fontSize = 14.sp)
-            Text(u.statusText?.takeIf { it.isNotBlank() } ?: presenceLabel(u), color = RiftMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(u.statusText?.takeIf { it.isNotBlank() } ?: presenceLabel(u), color = RiftText.copy(alpha = 0.62f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, style = TightStatus)
         }
     }
 }

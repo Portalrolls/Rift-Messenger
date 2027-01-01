@@ -108,6 +108,32 @@ internal fun McIcon(path: String, size: Dp, modifier: Modifier = Modifier, tint:
     )
 }
 
+/**
+ * Значок тега в цвете тега, как cv2-tag-ico в MC-Messenger (mix-blend-mode: color):
+ * яркость рисунка сохраняется, тон берётся из цвета тега, поэтому детали значка не теряются.
+ */
+internal fun tagToneFilter(tone: Color): ColorFilter {
+    val k = 1.9f
+    val r = tone.red * k; val g = tone.green * k; val b = tone.blue * k
+    return ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix(floatArrayOf(
+        0.299f * r, 0.587f * r, 0.114f * r, 0f, 0f,
+        0.299f * g, 0.587f * g, 0.114f * g, 0f, 0f,
+        0.299f * b, 0.587f * b, 0.114f * b, 0f, 0f,
+        0f, 0f, 0f, 1f, 0f
+    )))
+}
+
+@Composable
+internal fun TagIcon(asset: String, size: Dp, tone: Color?, modifier: Modifier = Modifier) {
+    AsyncImage(
+        model = mcAsset(asset.removePrefix("file:///android_asset/mc/")),
+        contentDescription = null,
+        modifier = modifier.size(size),
+        contentScale = ContentScale.Fit,
+        colorFilter = tone?.let { tagToneFilter(it) }
+    )
+}
+
 internal fun presenceColor(user: MessengerUser?): Color = when {
     user == null -> RiftFaint
     !user.isOnline -> RiftFaint
@@ -115,6 +141,14 @@ internal fun presenceColor(user: MessengerUser?): Color = when {
     user.presenceStatus == "dnd" -> RiftDnd
     else -> RiftOnline
 }
+
+/** Плотные строки «имя + статус»: без внутренних отступов шрифта, подпись сразу под ником. */
+internal val TightName = androidx.compose.ui.text.TextStyle(
+    lineHeight = 16.sp,
+    lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center, androidx.compose.ui.text.style.LineHeightStyle.Trim.Both),
+    platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false)
+)
+internal val TightStatus = TightName.copy(lineHeight = 14.sp, fontWeight = FontWeight.Medium)
 
 internal fun presenceLabel(user: MessengerUser?): String = when {
     user == null -> "Не в сети"
@@ -212,7 +246,7 @@ internal fun TagChip(tag: GuildTag, modifier: Modifier = Modifier, large: Boolea
             .padding(horizontal = if (large) 7.dp else 5.dp, vertical = if (large) 3.dp else 1.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        McIcon(tag.iconUrl.removePrefix("file:///android_asset/mc/"), if (large) 14.dp else 11.dp, tint = null)
+        TagIcon(tag.iconUrl, if (large) 14.dp else 11.dp, tone = parseColor(tag.color, Color(0xFFFF3232)))
         Spacer(Modifier.width(3.dp))
         Text(tag.name, color = RiftText,
             fontSize = if (large) 12.sp else 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
@@ -233,7 +267,7 @@ internal fun NameLine(
     val socialUsers by Social.users.collectAsState()
     val tag = remember(socialUsers, user?.id) { Social.visibleTag(user?.id) }
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        Text(name, color = color, fontSize = fontSize, fontWeight = FontWeight.Bold, maxLines = 1,
+        Text(name, color = color, fontSize = fontSize, fontWeight = FontWeight.Bold, maxLines = 1, style = TightName,
             overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
         if (user?.verified == true) { Spacer(Modifier.width(4.dp)); VerifiedMark((fontSize.value + 1).dp) }
         if (user?.isBot == true) { Spacer(Modifier.width(4.dp)); BotChip() }

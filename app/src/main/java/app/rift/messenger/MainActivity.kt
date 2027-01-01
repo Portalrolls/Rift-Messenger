@@ -181,10 +181,15 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.appVisible = true
+        BackgroundSync.appVisible = true
+        // Запускаем, пока приложение на экране: из фона Android не даёт стартовать службе.
+        if (viewModel.state.value.authenticated) BackgroundSync.start(this) else BackgroundSync.stop(this)
     }
 
     override fun onPause() {
         viewModel.appVisible = false
+        BackgroundSync.snapshot = viewModel.backgroundSnapshot()
+        BackgroundSync.appVisible = false
         super.onPause()
     }
 

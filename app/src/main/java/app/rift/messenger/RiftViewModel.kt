@@ -366,7 +366,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
                             typing = cur.typing - (message.senderId ?: ""))
                         if (!mine) viewModelScope.launch { repository.markConversationRead(conversationId!!) }
                     }
-                    if (!mine && !(isActive && sameChannel && appVisible)) notifyIncoming(conversationId, channelId, message)
+                    if (!mine && !(isActive && sameChannel && appVisible) && !(!appVisible && BackgroundSync.running)) notifyIncoming(conversationId, channelId, message)
                 }
                 refreshConversationsQuietly()
             }
@@ -1350,7 +1350,24 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
     /** Аккаунты на устройстве (Microsoft и Ely.by), текущий — первым. */
     fun savedAccounts(): List<app.rift.messenger.security.TokenVault.SavedAccount> = vault.accounts()
 
+    /** Данные для фоновой связи: кто я, какие беседы личные, как зовут людей. */
+    fun backgroundSnapshot(): BackgroundSync.Snapshot {
+        val st = _state.value
+        val names = HashMap<String, String>()
+        st.people.forEach { (id, u) -> names[id] = u.shownName }
+        st.conversations.forEach { c -> c.peer?.id?.let { id -> names.putIfAbsent(id, c.peer.shownName) } }
+        return BackgroundSync.Snapshot(
+            meId = st.me?.id,
+            myNames = listOfNotNull(st.me?.username, st.me?.nickname),
+            direct = st.conversations.filter { it.isDirect }.map { it.id }.toSet(),
+            titles = st.conversations.associate { it.id to (it.title ?: it.peer?.shownName ?: "беседа") },
+            names = names,
+            muted = st.mutedChannels
+        )
+    }
+
     private fun dropSession() {
+        BackgroundSync.stop(getApplication())
         if (_state.value.isRecording) stopVoiceRecording(send = false)
         if (voiceManagerDelegate.isInitialized()) voiceManager.resetSession()
         reconnectJob?.cancel()
@@ -1384,6 +1401,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
     fun forgetAccount(id: String) = vault.forget(id)
 
     fun signOut() {
+        BackgroundSync.stop(getApplication())
         _state.value.me?.id?.let { vault.forget(it) }
         if (_state.value.isRecording) stopVoiceRecording(send = false)
         if (voiceManagerDelegate.isInitialized()) voiceManager.resetSession()

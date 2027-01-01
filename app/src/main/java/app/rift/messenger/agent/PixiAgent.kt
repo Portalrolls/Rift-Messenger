@@ -346,6 +346,19 @@ private val BLOUB_SHAPES: Map<String, PixiShape> = mapOf(
 
 private const val BLOUB_PAPER = 0xFF121212
 
+/** Расписание моргания, как BLINKS в bloub/face.ts: детерминированное, без состояния. */
+private val BLOUB_BLINKS: FloatArray = run {
+    val rnd = java.util.Random(0x5eed)
+    val out = ArrayList<Float>()
+    var t = 1.4f
+    while (t < 900f) {
+        out += t
+        t += 1.9f + rnd.nextFloat() * 2.7f
+        if (rnd.nextFloat() < 0.18f) { out += t; t += 0.24f }
+    }
+    out.toFloatArray()
+}
+
 private fun shapePath(shape: String, size: Size, breathe: Float = 1f): Path {
     val prof = BLOUB_SHAPES[shape] ?: BLOUB_SHAPES.getValue("cercle")
     val cx = size.width / 2f
@@ -376,22 +389,31 @@ private fun shapePath(shape: String, size: Size, breathe: Float = 1f): Path {
 @Composable
 internal fun AgentHead(shape: String, color: String, size: Dp, modifier: Modifier = Modifier, thinking: Boolean = false) {
     val body = parseColor(color, Color(0xFF0A0A0C))
-    val transition = rememberInfiniteTransition(label = "head")
-    val blink by transition.animateFloat(
-        1f, 1f,
-        infiniteRepeatable(keyframes { durationMillis = 4600; 1f at 0; 1f at 4300; 0.12f at 4420; 1f at 4600 }),
-        label = "blink"
-    )
-    val breathe by transition.animateFloat(
-        0.985f, 1.015f,
-        infiniteRepeatable(tween(if (thinking) 700 else 2400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "breathe"
-    )
-    val look by transition.animateFloat(
-        -1f, 1f,
-        infiniteRepeatable(tween(if (thinking) 800 else 5200, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "look"
-    )
+    // «Жизнь в покое» из bloub/face.ts: медленный дрейф взгляда, саккады и
+    // моргание по заранее вытянутому расписанию (1.9–4.6 с, иногда двойное).
+    var t by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        val start = withFrameNanos { it }
+        while (true) withFrameNanos { t = (it - start) / 1_000_000_000f }
+    }
+    fun wave(period: Float, phase: Float) = kotlin.math.sin((t / period + phase) * 2f * PI.toFloat()) * 0.7f +
+        kotlin.math.sin((t / (period * 0.61f) + phase * 1.7f) * 2f * PI.toFloat()) * 0.3f
+    val wander = if (thinking) 2.6f else 1f
+    val yaw = (wave(11.3f, 0.4f) * 5.5f + wave(3.7f, 2.1f) * 1.6f) * wander + if (thinking) wave(1.6f, 0f) * 9f else 0f
+    val pitch = (wave(9.1f, 1.3f) * 4.2f + wave(4.3f, 0.7f) * 1.3f) * wander
+    val blink = remember { BLOUB_BLINKS }.let { list ->
+        var lid = 1f
+        val tt = t % 900f
+        for (start in list) {
+            if (tt < start) break
+            val k = (tt - start) / 0.18f
+            if (k in 0f..1f) { lid = if (k < 0.45f) 1f - k / 0.45f else (k - 0.45f) / 0.55f; break }
+        }
+        0.06f + 0.94f * lid.coerceIn(0f, 1f)
+    }
+    val breathe = 1f + kotlin.math.sin(t / 3.4f * 2f * PI.toFloat()) * 0.008f
+    val lookX = kotlin.math.sin(Math.toRadians(yaw.toDouble())).toFloat() * 70f
+    val lookY = -kotlin.math.sin(Math.toRadians(pitch.toDouble())).toFloat() * 70f
     val prof = BLOUB_SHAPES[shape] ?: BLOUB_SHAPES.getValue("cercle")
     Canvas(modifier.size(size)) {
         drawPath(shapePath(shape, this.size, breathe), body)
@@ -399,7 +421,6 @@ internal fun AgentHead(shape: String, color: String, size: Dp, modifier: Modifie
         val cx = this.size.width / 2f
         val cy = this.size.height / 2f
         val eyeColor = Color(BLOUB_PAPER)
-        val shift = if (thinking) look * 9f else look * 3f
         prof.eyes.forEach { m ->
             val matrix = androidx.compose.ui.graphics.Matrix().apply {
                 // SVG matrix(a,b,c,d,e,f) → столбцы Compose
@@ -407,8 +428,8 @@ internal fun AgentHead(shape: String, color: String, size: Dp, modifier: Modifie
                 values[androidx.compose.ui.graphics.Matrix.SkewY] = m[1] * unit
                 values[androidx.compose.ui.graphics.Matrix.SkewX] = m[2] * unit
                 values[androidx.compose.ui.graphics.Matrix.ScaleY] = m[3] * unit
-                values[androidx.compose.ui.graphics.Matrix.TranslateX] = cx + (m[4] + shift) * unit
-                values[androidx.compose.ui.graphics.Matrix.TranslateY] = cy + m[5] * unit
+                values[androidx.compose.ui.graphics.Matrix.TranslateX] = cx + (m[4] + lookX) * unit
+                values[androidx.compose.ui.graphics.Matrix.TranslateY] = cy + (m[5] + lookY) * unit
             }
             val eye = Path().apply {
                 val h = 8.5f * blink
