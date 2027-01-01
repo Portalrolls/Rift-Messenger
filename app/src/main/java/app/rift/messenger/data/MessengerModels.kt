@@ -26,7 +26,17 @@ data class MessengerUser(
     val staff: Boolean = false,
     val badges: List<String> = emptyList(),
     val subscription: String? = null,
-    val links: Map<String, String?>? = null
+    val links: Map<String, String?>? = null,
+    val activity: PlayerActivity? = null
+)
+
+data class PlayerActivity(
+    val hosting: Boolean = false,
+    val worldShare: Boolean? = null,
+    val server: String? = null,
+    val build: String? = null,
+    val version: String? = null,
+    val loader: String? = null
 )
 
 data class SessionResponse(

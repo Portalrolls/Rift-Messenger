@@ -21,6 +21,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -159,7 +161,8 @@ private enum class RiftTab(val title: String) {
     CHATS("Сообщения"),
     FRIENDS("Друзья"),
     SERVERS("Приглашения"),
-    PRIME("Prime")
+    PRIME("Prime"),
+    WORLDS("Миры по сети")
 }
 
 class MainActivity : ComponentActivity() {
@@ -248,7 +251,8 @@ private fun RiftApp(
                         viewModel.closeProfile()
                         viewModel.openDirectMessage(state.profile)
                     },
-                    onSignOut = viewModel::signOut
+                    onSignOut = viewModel::signOut,
+                    onAddFriend = viewModel::sendFriendRequest
                 )
                 state.activeConversation != null -> ChatScreen(
                     state = state,
@@ -475,6 +479,7 @@ private fun ScaffoldHome(
                 if (tab == RiftTab.CHATS) {
                     NavRow(R.raw.upstream_friend, "Друзья", state.incomingRequests.size) { onTabChange(RiftTab.FRIENDS) }
                     NavRow(R.raw.upstream_invites, "Приглашения", 0) { onTabChange(RiftTab.SERVERS) }
+                    NavRow(R.raw.upstream_worlds, "Миры по сети", 0) { onTabChange(RiftTab.WORLDS) }
                     NavRow(R.raw.upstream_add_favorite, "Prime", 0) { onTabChange(RiftTab.PRIME) }
                     RiftDivider(Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
                 } else {
@@ -492,9 +497,30 @@ private fun ScaffoldHome(
                     )
                     RiftTab.SERVERS -> ServersScreen(state, viewModel::openConversation, viewModel::joinInvite)
                     RiftTab.PRIME -> PrimeScreen(state.me)
+                    RiftTab.WORLDS -> WorldsScreen(state.friends)
                 }
             }
             UserBar(state.me, viewModel, onSetPresence)
+        }
+    }
+}
+
+@Composable
+private fun WorldsScreen(friends: List<MessengerUser>) {
+    val open = friends.filter { it.activity?.hosting == true && it.activity.worldShare != false }
+    LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp)) {
+        item { Text("Зайти в мир можно только с компьютера.", color = RiftMuted, fontSize = 12.sp) }
+        if (open.isEmpty()) item { EmptyPanel("Никто не открыл мир", "Миры друзей появятся здесь.") }
+        items(open, key = { it.id ?: it.username.orEmpty() }) { friend ->
+            Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                RiftAvatar(friend.avatarUrl ?: friend.skinUrl, friend.username ?: "?", 40.dp)
+                Spacer(Modifier.width(10.dp))
+                Column {
+                    Text(friend.username ?: "Игрок", color = RiftText)
+                    val a = friend.activity
+                    Text(listOfNotNull(a?.server ?: a?.build, a?.version, a?.loader).joinToString(", "), color = RiftMuted, fontSize = 12.sp)
+                }
+            }
         }
     }
 }
@@ -1211,6 +1237,9 @@ private fun ChatScreen(
         if (state.voice.conversationId == conversation.id && state.voice.phase != "idle") {
             RiftVoiceControlsPanel(
                 state = state.voice,
+                me = state.me,
+                people = (state.serverDetails?.conversation?.members.orEmpty() + state.friends +
+                    listOfNotNull(conversation.peer, state.me)).associateBy { it.id },
                 onMute = viewModel::toggleVoiceMute,
                 onSpeaker = viewModel::toggleVoiceSpeaker,
                 onHangup = viewModel::hangupVoiceCall
@@ -1973,144 +2002,80 @@ private fun ProfileScreen(
     isOwnProfile: Boolean,
     onBack: () -> Unit,
     onMessage: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onAddFriend: (String) -> Unit
 ) {
-    var selectedSection by remember { mutableStateOf(0) }
+    var section by remember { mutableStateOf(0) }
+    var requested by remember(user.id) { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
-    Column(Modifier.fillMaxSize().background(RiftBg)) {
-        Row(
-            Modifier.fillMaxWidth().background(RiftPanel).padding(horizontal = 8.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.Default.ArrowBack, null, tint = RiftText)
-            }
-            Text("Профиль", color = RiftText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.weight(1f))
-            if (isOwnProfile) {
-                TextButton(onClick = onSignOut) { Text("Выйти", color = RiftRed, fontSize = 11.sp) }
-            }
-        }
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 22.dp)
-        ) {
-            item {
-                Box(Modifier.fillMaxWidth().height(155.dp)) {
+    LazyColumn(Modifier.fillMaxSize().background(RiftBg)) {
+        item {
+            Box(Modifier.fillMaxWidth().height(190.dp)) {
+                Box(Modifier.fillMaxWidth().height(150.dp).background(RiftRed.copy(alpha = 0.3f))) {
                     if (!user.bannerUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = user.bannerUrl,
-                            contentDescription = "Обложка профиля",
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop
-                        )
-                    } else {
-                        Box(
-                            Modifier.fillMaxSize().background(
-                                RiftPanelRaised
-                            )
-                        )
-                    }
-                    Box(
-                        Modifier.align(Alignment.BottomStart).padding(start = 18.dp, bottom = 0.dp)
-                            .size(82.dp).clip(RoundedCornerShape(22.dp))
-                            .background(RiftPanelRaised)
-                    ) {
-                        RiftAvatar(url = user.avatarUrl ?: user.skinUrl, label = user.username ?: "?", size = 82.dp)
+                        AsyncImage(user.bannerUrl, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                     }
                 }
-                Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(user.username ?: "Игрок", color = RiftText, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
-                        if (user.verified) {
-                            Spacer(Modifier.width(6.dp))
-                            Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF58B7FF), modifier = Modifier.size(18.dp))
-                        }
-                    }
-                    if (!user.id.isNullOrBlank()) {
-                        Text("@id " + user.id, color = RiftMuted, fontSize = 11.sp)
-                    }
-                    if (!user.bio.isNullOrBlank()) {
-                        Spacer(Modifier.height(12.dp))
-                        Text(user.bio, color = RiftText, fontSize = 13.sp, lineHeight = 19.sp)
-                    }
-                    if (!isOwnProfile) {
-                        Spacer(Modifier.height(14.dp))
-                        Button(
-                            onClick = onMessage,
-                            modifier = Modifier.fillMaxWidth().height(46.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = RiftRed),
-                            shape = RoundedCornerShape(13.dp)
-                        ) {
-                            RiftSvgIcon(R.raw.upstream_chat, null, 16.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Написать", color = Color.White, fontWeight = FontWeight.Bold)
-                        }
-                    }
+                IconButton(onBack) { Icon(Icons.Default.ArrowBack, "Назад", tint = Color.White) }
+                Box(Modifier.align(Alignment.BottomStart).padding(start = 18.dp).clip(RoundedCornerShape(14.dp)).background(RiftBg).padding(5.dp)) {
+                    RiftAvatar(user.avatarUrl ?: user.skinUrl, user.username ?: "?", 80.dp)
                 }
             }
-            item {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 18.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(user.username ?: "Игрок", color = RiftText, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text(statusLabel(user.presenceStatus), color = RiftMuted, fontSize = 13.sp)
+                if (user.badges.isNotEmpty()) Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    TextButton(onClick = { selectedSection = 0 }) {
-                        Text("Основное", color = if (selectedSection == 0) RiftRed else RiftMuted)
-                    }
-                    TextButton(onClick = { selectedSection = 1 }) {
-                        Text("Ссылки", color = if (selectedSection == 1) RiftRed else RiftMuted)
+                    user.badges.forEach {
+                        Text(it, Modifier.clip(RoundedCornerShape(8.dp)).background(RiftPanelRaised).padding(8.dp), color = RiftText, fontSize = 11.sp)
                     }
                 }
-            }
-            if (selectedSection == 0) {
-                item {
-                    Column(Modifier.padding(horizontal = 18.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        ProfileDetail("Статус", statusLabel(user.presenceStatus))
-                        if (!user.provider.isNullOrBlank()) ProfileDetail("Аккаунт", user.provider)
-                        if (!user.subscription.isNullOrBlank()) ProfileDetail("Подписка", user.subscription)
-                        if (user.staff) ProfileDetail("Команда", "Сотрудник проекта")
-                        if (user.badges.isNotEmpty()) {
-                            Text("Значки", color = RiftMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                user.badges.take(6).forEach { badge ->
-                                    Surface(color = RiftPanelRaised, shape = RoundedCornerShape(9.dp)) {
-                                        Text(badge, color = RiftText, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp))
-                                    }
-                                }
-                            }
-                        }
+                if (isOwnProfile) {
+                    Button(onSignOut, Modifier.fillMaxWidth()) { Text("Выйти из аккаунта") }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onMessage, Modifier.weight(1f)) { Text("Написать") }
+                        TextButton(
+                            enabled = !requested && user.username != null,
+                            onClick = { user.username?.let(onAddFriend); requested = true }
+                        ) { Text(if (requested) "Заявка отправляется" else "В друзья") }
                     }
                 }
-            } else {
-                item {
-                    Column(Modifier.padding(horizontal = 18.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val links = user.links.orEmpty().filterValues { !it.isNullOrBlank() }
-                        if (links.isEmpty()) {
-                            Text("Пользователь пока не добавил ссылки.", color = RiftMuted, fontSize = 12.sp)
-                        } else {
-                            links.forEach { (label, url) ->
-                                Surface(
-                                    color = Color.Transparent,
-                                    shape = RoundedCornerShape(4.dp),
-                                    modifier = Modifier.fillMaxWidth().clickable {
-                                        val value = url.orEmpty()
-                                        if (value.isNotBlank()) {
-                                            runCatching { uriHandler.openUri(if (value.startsWith("http")) value else "https://" + value) }
-                                        }
-                                    }
-                                ) {
-                                    Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Text(label, color = RiftText, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                                        Spacer(Modifier.weight(1f))
-                                        Text(url.orEmpty(), color = RiftMuted, fontSize = 11.sp, maxLines = 1)
-                                    }
-                                }
-                            }
+                Row {
+                    listOf("Основное", "Ссылки").forEachIndexed { index, name ->
+                        Box(
+                            Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
+                                .background(if (section == index) RiftPanelRaised else Color.Transparent)
+                                .clickable { section = index }.padding(10.dp),
+                            contentAlignment = Alignment.Center
+                        ) { Text(name, color = if (section == index) RiftText else RiftMuted) }
+                    }
+                }
+                if (section == 0) {
+                    if (!user.bio.isNullOrBlank()) Text(user.bio, color = RiftText)
+                    ProfileDetail("Статус", statusLabel(user.presenceStatus))
+                    user.provider?.let { ProfileDetail("Аккаунт", it) }
+                    user.subscription?.let { ProfileDetail("Подписка", it) }
+                } else {
+                    val links = user.links.orEmpty().filterValues { !it.isNullOrBlank() }
+                    if (links.isEmpty()) Text("Ссылок пока нет.", color = RiftMuted)
+                    links.forEach { (label, url) ->
+                        Column(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(RiftPanel)
+                                .clickable {
+                                    val value = url.orEmpty()
+                                    runCatching { uriHandler.openUri(if (value.startsWith("http")) value else "https://$value") }
+                                }.padding(14.dp)
+                        ) {
+                            Text(label, color = RiftText, fontWeight = FontWeight.SemiBold)
+                            Text(url.orEmpty(), color = RiftMuted, fontSize = 12.sp, maxLines = 1)
                         }
                     }
                 }
             }
+            user.id?.let { UserPosts(it) }
         }
     }
 }
@@ -2696,63 +2661,56 @@ private fun RiftSvgIcon(resource: Int, description: String?, size: androidx.comp
 @Composable
 private fun RiftVoiceControlsPanel(
     state: MessengerVoiceUiState,
+    me: MessengerUser?,
+    people: Map<String?, MessengerUser>,
     onMute: () -> Unit,
     onSpeaker: () -> Unit,
     onHangup: () -> Unit
 ) {
-    val status = when (state.phase) {
-        "outgoing" -> "Вызов " + state.peerName.ifBlank { "пользователя" } + "…"
-        "connecting" -> "Устанавливаем голосовое соединение…"
-        "active" -> "Разговор: " + state.peerName.ifBlank { "голосовой вызов" }
-        "voice" -> "Голосовая комната, " + (state.connectedPeers + 1).toString() + " в сети"
-        else -> "Голосовая связь"
-    }
-    Surface(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-        color = RiftPanel,
-        shape = RoundedCornerShape(6.dp)
-    ) {
-        Column(Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(8.dp).clip(CircleShape).background(RiftOnline))
-                Spacer(Modifier.width(8.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(status, color = RiftText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        if (state.phase == "voice") {
-                            state.participants.joinToString { it.username.ifBlank { it.userId.take(8) } }
-                                .ifBlank { "Вы подключены к голосовой комнате" }
-                        } else {
-                            if (state.connectedPeers > 0) "Соединение установлено" else "Ожидаем соединение…"
-                        },
-                        color = RiftMuted,
-                        fontSize = 10.sp,
-                        maxLines = 2
-                    )
+    val others = if (state.phase == "voice") {
+        state.participants.filter { it.userId != me?.id }.map { it.userId to it.username }
+    } else listOf(state.peerId.orEmpty() to state.peerName)
+    val tiles = listOf(me?.id.orEmpty() to (me?.username ?: "Вы")) + others
+    Column(Modifier.fillMaxWidth().background(Color(0xFF101114)).padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            when (state.phase) {
+                "outgoing" -> "Вызываем…"
+                "connecting" -> "Соединяемся…"
+                "voice" -> "Голосовой канал"
+                else -> "Разговор"
+            },
+            color = RiftMuted, fontSize = 12.sp
+        )
+        Row(
+            Modifier.padding(vertical = 10.dp).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            tiles.forEach { (id, name) ->
+                val user = people[id]
+                Column(
+                    Modifier.width(104.dp).clip(RoundedCornerShape(12.dp)).background(RiftPanel).padding(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    RiftAvatar(user?.avatarUrl ?: user?.skinUrl, name.ifBlank { "?" }, 52.dp)
+                    Text(name.ifBlank { "Игрок" }, color = RiftText, fontSize = 12.sp, maxLines = 1)
                 }
-                IconButton(onClick = onMute) {
-                    RiftSvgIcon(
-                        if (state.muted) R.raw.upstream_voice_mic_muted else R.raw.upstream_voice_mic,
-                        if (state.muted) "Включить микрофон" else "Выключить микрофон",
-                        18.dp
-                    )
-                }
-                IconButton(onClick = onSpeaker) {
-                    RiftSvgIcon(
-                        if (state.speakerphone) R.raw.upstream_voice_sound else R.raw.upstream_voice_sound_muted,
-                        "Переключить динамик",
-                        18.dp
-                    )
-                }
-                IconButton(onClick = onHangup) {
-                    RiftSvgIcon(R.raw.upstream_voice_call_end, "Завершить звонок", 18.dp)
-                }
-            }
-            if (!state.error.isNullOrBlank()) {
-                Text(state.error, color = RiftRed, fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
             }
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            CallButton(if (state.muted) R.raw.upstream_voice_mic_muted else R.raw.upstream_voice_mic, "Микрофон", RiftPanelRaised, onMute)
+            CallButton(if (state.speakerphone) R.raw.upstream_voice_sound else R.raw.upstream_voice_sound_muted, "Динамик", RiftPanelRaised, onSpeaker)
+            CallButton(R.raw.upstream_voice_call_end, "Завершить", Color(0xFFC83234), onHangup)
+        }
+        state.error?.let { Text(it, color = RiftRed, fontSize = 11.sp) }
     }
+}
+
+@Composable
+private fun CallButton(icon: Int, label: String, color: Color, onClick: () -> Unit) {
+    Box(
+        Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(color).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) { RiftSvgIcon(icon, label, 24.dp) }
 }
 
 @Composable
