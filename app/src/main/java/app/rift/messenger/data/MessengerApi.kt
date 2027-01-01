@@ -78,6 +78,18 @@ interface MessengerApi {
     @GET("api/messenger/friends")
     suspend fun getFriends(): Response<JsonElement>
 
+    @GET("api/messenger/stickers")
+    suspend fun getStickers(): Response<JsonElement>
+
+    @GET("api/messenger/stickers/mine")
+    suspend fun getMyStickers(): Response<JsonElement>
+
+    @GET("api/messenger/stickers/catalog")
+    suspend fun getStickerCatalog(): Response<JsonElement>
+
+    @POST("api/messenger/stickers/packs")
+    suspend fun setStickerPack(@Body body: Map<String, Any>): Response<JsonElement>
+
     @GET("api/messenger/users/{userId}/profile")
     suspend fun getUserProfile(@Path("userId") userId: String): Response<JsonElement>
 
