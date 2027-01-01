@@ -631,6 +631,11 @@ class MessengerVoiceManager(
         onState(state)
     }
 
+    /** Stop local audio/peer resources when the account signs out; keep the manager reusable. */
+    fun resetSession() {
+        reset()
+    }
+
     fun close() {
         reset()
         scope.cancel()

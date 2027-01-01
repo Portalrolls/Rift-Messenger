@@ -163,6 +163,12 @@ private fun RiftApp(
     onSignIn: () -> Unit
 ) {
     var tab by remember { mutableStateOf(RiftTab.CHATS) }
+    val incomingCallPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) viewModel.answerIncomingCall()
+        else viewModel.declineIncomingCall()
+    }
 
     BackHandler(enabled = state.profile != null || state.activeConversation != null) {
         when {
@@ -237,7 +243,9 @@ private fun RiftApp(
                 }
             },
             confirmButton = {
-                TextButton(onClick = viewModel::answerIncomingCall) {
+                TextButton(onClick = {
+                    incomingCallPermission.launch(Manifest.permission.RECORD_AUDIO)
+                }) {
                     RiftSvgIcon(R.raw.upstream_call, null, 16.dp)
                     Spacer(Modifier.width(5.dp))
                     Text("Ответить", color = RiftOnline)

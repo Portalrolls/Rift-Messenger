@@ -739,7 +739,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
 
     fun signOut() {
         if (_state.value.isRecording) stopVoiceRecording(send = false)
-        if (voiceManagerDelegate.isInitialized()) voiceManager.close()
+        if (voiceManagerDelegate.isInitialized()) voiceManager.resetSession()
         reconnectJob?.cancel()
         realtime?.close()
         realtime = null
