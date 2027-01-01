@@ -1,0 +1,638 @@
+package app.rift.messenger.voice
+
+import android.content.Context
+import android.media.AudioManager
+import app.rift.messenger.data.IceServerConfig
+import app.rift.messenger.data.MessengerRepository
+import app.rift.messenger.data.MessengerVoiceUiState
+import app.rift.messenger.data.VoiceParticipant
+import com.google.gson.JsonObject
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import org.webrtc.AudioSource
+import org.webrtc.AudioTrack
+import org.webrtc.IceCandidate
+import org.webrtc.JavaAudioDeviceModule
+import org.webrtc.MediaConstraints
+import org.webrtc.MediaStream
+import org.webrtc.PeerConnection
+import org.webrtc.PeerConnectionFactory
+import org.webrtc.RtpReceiver
+import org.webrtc.SdpObserver
+import org.webrtc.SessionDescription
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.resumeWithException
+
+/**
+ * Native audio-only WebRTC client for MC-Messenger.
+ * Signaling payloads follow the upstream call.ts contract.
+ */
+class MessengerVoiceManager(
+    context: Context,
+    private val repository: MessengerRepository,
+    private val onState: (MessengerVoiceUiState) -> Unit
+) {
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+    private var factory: PeerConnectionFactory? = null
+    private var audioModule: JavaAudioDeviceModule? = null
+    private var audioSource: AudioSource? = null
+    private var localTrack: AudioTrack? = null
+    private var conversationId: String? = null
+    private var peerId: String? = null
+    private var peerName: String = ""
+    private var voiceChannelId: String? = null
+    private var myUserId: String = ""
+    private var muted = false
+    private var speakerphone = true
+    private var iceServers: List<PeerConnection.IceServer> = emptyList()
+
+    private val peerConnections = ConcurrentHashMap<String, PeerConnection>()
+    private val pendingIce = ConcurrentHashMap<String, MutableList<IceCandidate>>()
+    private var state = MessengerVoiceUiState()
+
+    private fun publish(error: String? = state.error) {
+        val connected = peerConnections.values.count { pc ->
+            val current = pc.iceConnectionState()
+            current == PeerConnection.IceConnectionState.CONNECTED ||
+                current == PeerConnection.IceConnectionState.COMPLETED
+        }
+        state = state.copy(
+            muted = muted,
+            speakerphone = speakerphone,
+            connectedPeers = connected,
+            error = error
+        )
+        onState(state)
+    }
+
+    private suspend fun ensureFactory() {
+        if (factory != null && localTrack != null) return
+
+        val serverConfig = repository.loadRtcIceServers().getOrElse {
+            listOf(IceServerConfig(listOf("stun:stun.l.google.com:19302")))
+        }
+        iceServers = serverConfig.flatMap { server ->
+            server.urls.map { url ->
+                val builder = PeerConnection.IceServer.builder(url)
+                if (!server.username.isNullOrBlank()) builder.setUsername(server.username)
+                if (!server.credential.isNullOrBlank()) builder.setPassword(server.credential)
+                builder.createIceServer()
+            }
+        }
+
+        if (factory == null) {
+            PeerConnectionFactory.initialize(
+                PeerConnectionFactory.InitializationOptions.builder(appContext)
+                    .createInitializationOptions()
+            )
+            val adm = JavaAudioDeviceModule.builder(appContext)
+                .setUseHardwareAcousticEchoCanceler(true)
+                .setUseHardwareNoiseSuppressor(true)
+                .createAudioDeviceModule()
+            audioModule = adm
+            factory = PeerConnectionFactory.builder()
+                .setAudioDeviceModule(adm)
+                .createPeerConnectionFactory()
+        }
+
+        if (audioSource == null) {
+            audioSource = factory!!.createAudioSource(MediaConstraints())
+            localTrack = factory!!.createAudioTrack("rift_audio_track", audioSource)
+            localTrack?.setEnabled(!muted)
+        }
+
+        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        applyAudioRoute()
+    }
+
+    private fun applyAudioRoute() {
+        @Suppress("DEPRECATION")
+        run { audioManager.isSpeakerphoneOn = speakerphone }
+    }
+
+    private fun createPeer(remoteId: String): PeerConnection {
+        peerConnections[remoteId]?.let { return it }
+        val currentFactory = factory ?: error("WebRTC не инициализирован.")
+        val config = PeerConnection.RTCConfiguration(iceServers).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+        }
+
+        val observer = object : PeerConnection.Observer {
+            override fun onSignalingChange(stateValue: PeerConnection.SignalingState) = Unit
+            override fun onIceConnectionChange(stateValue: PeerConnection.IceConnectionState) {
+                scope.launch {
+                    when (stateValue) {
+                        PeerConnection.IceConnectionState.CONNECTED,
+                        PeerConnection.IceConnectionState.COMPLETED -> {
+                            val targetPhase = if (voiceChannelId != null) "voice" else "active"
+                            if (state.phase != targetPhase) state = state.copy(phase = targetPhase)
+                            publish()
+                        }
+                        PeerConnection.IceConnectionState.FAILED -> publish("Не удалось установить голосовое соединение.")
+                        PeerConnection.IceConnectionState.DISCONNECTED -> publish("Соединение прервано. Переподключаемся…")
+                        else -> Unit
+                    }
+                }
+            }
+            override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
+            override fun onIceGatheringChange(stateValue: PeerConnection.IceGatheringState) = Unit
+            override fun onIceCandidate(candidate: IceCandidate) {
+                val conv = conversationId ?: return
+                val channel = voiceChannelId
+                val type = if (channel == null) "call_ice" else "vc_ice"
+                val payload = mapOf(
+                    "type" to type,
+                    "toUserId" to remoteId,
+                    "channelId" to channel,
+                    "candidate" to mapOf(
+                        "candidate" to candidate.sdp,
+                        "sdpMid" to candidate.sdpMid,
+                        "sdpMLineIndex" to candidate.sdpMLineIndex
+                    )
+                )
+                scope.launch {
+                    repository.sendVoiceSignal(conv, payload)
+                        .onFailure { publish(it.message ?: "Не удалось отправить ICE-кандидат.") }
+                }
+            }
+            override fun onIceCandidatesRemoved(candidates: Array<IceCandidate>) = Unit
+            override fun onAddStream(stream: MediaStream) {
+                stream.audioTracks.forEach { it.setEnabled(true) }
+            }
+            override fun onRemoveStream(stream: MediaStream) = Unit
+            override fun onDataChannel(channel: org.webrtc.DataChannel) = Unit
+            override fun onRenegotiationNeeded() = Unit
+            override fun onAddTrack(receiver: RtpReceiver, mediaStreams: Array<MediaStream>) {
+                (receiver.track() as? AudioTrack)?.setEnabled(true)
+            }
+        }
+
+        val connection = currentFactory.createPeerConnection(config, observer)
+            ?: error("Не удалось создать PeerConnection.")
+        val track = localTrack ?: error("Микрофон не инициализирован.")
+        connection.addTrack(track, listOf("rift-audio"))
+        peerConnections[remoteId] = connection
+        return connection
+    }
+
+    private suspend fun createOffer(connection: PeerConnection): SessionDescription =
+        suspendCancellableCoroutine { continuation ->
+            connection.createOffer(object : SdpObserver {
+                override fun onCreateSuccess(description: SessionDescription) {
+                    continuation.resumeWith(Result.success(description))
+                }
+                override fun onSetSuccess() = Unit
+                override fun onCreateFailure(error: String) {
+                    continuation.resumeWithException(IllegalStateException(error))
+                }
+                override fun onSetFailure(error: String) {
+                    continuation.resumeWithException(IllegalStateException(error))
+                }
+            }, MediaConstraints())
+        }
+
+    private suspend fun createAnswer(connection: PeerConnection): SessionDescription =
+        suspendCancellableCoroutine { continuation ->
+            connection.createAnswer(object : SdpObserver {
+                override fun onCreateSuccess(description: SessionDescription) {
+                    continuation.resumeWith(Result.success(description))
+                }
+                override fun onSetSuccess() = Unit
+                override fun onCreateFailure(error: String) {
+                    continuation.resumeWithException(IllegalStateException(error))
+                }
+                override fun onSetFailure(error: String) {
+                    continuation.resumeWithException(IllegalStateException(error))
+                }
+            }, MediaConstraints())
+        }
+
+    private suspend fun setLocal(connection: PeerConnection, description: SessionDescription) {
+        suspendCancellableCoroutine<Unit> { continuation ->
+            connection.setLocalDescription(object : SdpObserver {
+                override fun onCreateSuccess(description: SessionDescription) = Unit
+                override fun onSetSuccess() {
+                    continuation.resumeWith(Result.success(Unit))
+                }
+                override fun onCreateFailure(error: String) {
+                    continuation.resumeWithException(IllegalStateException(error))
+                }
+                override fun onSetFailure(error: String) {
+                    continuation.resumeWithException(IllegalStateException(error))
+                }
+            }, description)
+        }
+    }
+
+    private suspend fun setRemote(connection: PeerConnection, description: SessionDescription) {
+        suspendCancellableCoroutine<Unit> { continuation ->
+            connection.setRemoteDescription(object : SdpObserver {
+                override fun onCreateSuccess(description: SessionDescription) = Unit
+                override fun onSetSuccess() {
+                    continuation.resumeWith(Result.success(Unit))
+                }
+                override fun onCreateFailure(error: String) {
+                    continuation.resumeWithException(IllegalStateException(error))
+                }
+                override fun onSetFailure(error: String) {
+                    continuation.resumeWithException(IllegalStateException(error))
+                }
+            }, description)
+        }
+    }
+
+    private fun parseSdp(payload: JsonObject): SessionDescription? {
+        val element = payload.get("sdp") ?: return null
+        if (!element.isJsonObject) return null
+        val obj = element.asJsonObject
+        val type = obj.get("type")?.takeIf { it.isJsonPrimitive }?.asString ?: return null
+        val sdp = obj.get("sdp")?.takeIf { it.isJsonPrimitive }?.asString ?: return null
+        val descriptionType = runCatching {
+            SessionDescription.Type.fromCanonicalForm(type.lowercase())
+        }.getOrNull() ?: return null
+        return SessionDescription(descriptionType, sdp)
+    }
+
+    private fun parseCandidate(payload: JsonObject): IceCandidate? {
+        val element = payload.get("candidate") ?: return null
+        if (!element.isJsonObject) return null
+        val obj = element.asJsonObject
+        val candidate = obj.get("candidate")?.takeIf { it.isJsonPrimitive }?.asString ?: return null
+        val mid = obj.get("sdpMid")?.takeIf { it.isJsonPrimitive }?.asString ?: "0"
+        val line = obj.get("sdpMLineIndex")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+        return IceCandidate(mid, line, candidate)
+    }
+
+    private suspend fun flushIce(remoteId: String, connection: PeerConnection) {
+        val queued = pendingIce.remove(remoteId).orEmpty()
+        queued.forEach { candidate -> runCatching { connection.addIceCandidate(candidate) } }
+    }
+
+    private suspend fun sendSignal(
+        type: String,
+        toUserId: String,
+        sdp: SessionDescription? = null,
+        candidate: IceCandidate? = null,
+        channelId: String? = voiceChannelId
+    ) {
+        val conv = conversationId ?: error("Не найдена беседа для сигнала.")
+        val body = mutableMapOf<String, Any?>(
+            "type" to type,
+            "toUserId" to toUserId,
+            "channelId" to channelId
+        )
+        if (sdp != null) {
+            body["sdp"] = mapOf("type" to sdp.type.name.lowercase(), "sdp" to sdp.description)
+        }
+        if (candidate != null) {
+            body["candidate"] = mapOf(
+                "candidate" to candidate.sdp,
+                "sdpMid" to candidate.sdpMid,
+                "sdpMLineIndex" to candidate.sdpMLineIndex
+            )
+        }
+        repository.sendVoiceSignal(conv, body).getOrThrow()
+    }
+
+    suspend fun startDirectCall(convId: String, targetId: String, targetName: String, currentUserId: String) {
+        if (state.phase != "idle" || convId.isBlank() || targetId.isBlank()) return
+        conversationId = convId
+        peerId = targetId
+        peerName = targetName
+        myUserId = currentUserId
+        voiceChannelId = null
+        state = MessengerVoiceUiState(
+            phase = "outgoing",
+            conversationId = convId,
+            peerId = targetId,
+            peerName = targetName,
+            speakerphone = speakerphone
+        )
+        publish(null)
+        runCatching {
+            ensureFactory()
+            sendSignal("call_ring", targetId, channelId = null)
+        }.onFailure {
+            reset(it.message ?: "Не удалось начать звонок.")
+        }
+    }
+
+    suspend fun answerIncoming() {
+        val remote = peerId ?: return
+        if (state.phase != "incoming") return
+        runCatching {
+            ensureFactory()
+            state = state.copy(phase = "connecting", error = null)
+            publish()
+            sendSignal("call_answer", remote, channelId = null)
+        }.onFailure {
+            reset(it.message ?: "Не удалось ответить на звонок.")
+        }
+    }
+
+    suspend fun declineIncoming() {
+        val remote = peerId
+        if (remote != null && conversationId != null) {
+            runCatching { sendSignal("call_reject", remote, channelId = null) }
+        }
+        reset()
+    }
+
+    suspend fun hangup() {
+        if (voiceChannelId != null) {
+            leaveVoiceChannel()
+            return
+        }
+        val remote = peerId
+        if (remote != null && state.phase != "idle") {
+            runCatching { sendSignal("call_hangup", remote, channelId = null) }
+        }
+        reset()
+    }
+
+    suspend fun toggleMute() {
+        if (state.phase == "idle" || state.phase == "incoming") return
+        muted = !muted
+        localTrack?.setEnabled(!muted)
+        if (voiceChannelId != null && conversationId != null) {
+            repository.updateVoiceState(conversationId!!, voiceChannelId!!, muted, false)
+                .onFailure { publish(it.message) }
+        }
+        publish()
+    }
+
+    fun toggleSpeaker() {
+        speakerphone = !speakerphone
+        applyAudioRoute()
+        publish()
+    }
+
+    suspend fun joinVoiceChannel(convId: String, channelId: String, currentUserId: String) {
+        if (state.phase != "idle" && state.phase != "voice") return
+        if (state.phase == "voice") leaveVoiceChannel()
+        conversationId = convId
+        voiceChannelId = channelId
+        myUserId = currentUserId
+        peerId = null
+        state = MessengerVoiceUiState(
+            phase = "connecting",
+            conversationId = convId,
+            channelId = channelId,
+            speakerphone = speakerphone
+        )
+        publish(null)
+        runCatching {
+            ensureFactory()
+            val members = repository.joinVoiceChannel(convId, channelId, muted).getOrThrow()
+            state = state.copy(phase = "voice", participants = members)
+            publish()
+            members.filter { it.userId != currentUserId && currentUserId < it.userId }
+                .forEach { member -> offerTo(member.userId) }
+        }.onFailure {
+            reset(it.message ?: "Не удалось подключиться к голосовому каналу.")
+        }
+    }
+
+    suspend fun leaveVoiceChannel() {
+        val conv = conversationId
+        val channel = voiceChannelId
+        if (conv != null && channel != null) {
+            repository.leaveVoiceChannel(conv, channel)
+        }
+        reset()
+    }
+
+    private suspend fun offerTo(remoteId: String) {
+        if (remoteId.isBlank() || peerConnections.containsKey(remoteId)) return
+        val connection = createPeer(remoteId)
+        val offer = createOffer(connection)
+        setLocal(connection, offer)
+        sendSignal("vc_offer", remoteId, sdp = offer, channelId = voiceChannelId)
+    }
+
+    private suspend fun handleIncomingOffer(remoteId: String, offer: SessionDescription, isVoice: Boolean) {
+        val connection = peerConnections[remoteId] ?: createPeer(remoteId)
+        setRemote(connection, offer)
+        flushIce(remoteId, connection)
+        val answer = createAnswer(connection)
+        setLocal(connection, answer)
+        sendSignal(
+            if (isVoice) "vc_answer" else "call_sdp_answer",
+            remoteId,
+            sdp = answer,
+            channelId = if (isVoice) voiceChannelId else null
+        )
+    }
+
+    suspend fun handleSignal(payload: JsonObject) {
+        val type = payload.get("type")?.takeIf { it.isJsonPrimitive }?.asString ?: return
+        val from = payload.get("fromUserId")?.takeIf { it.isJsonPrimitive }?.asString ?: return
+        val incomingConversation = payload.get("conversationId")?.takeIf { it.isJsonPrimitive }?.asString
+        val incomingChannel = payload.get("channelId")?.takeIf { it.isJsonPrimitive }?.asString
+
+        when (type) {
+            "call_ring" -> {
+                if (state.phase != "idle") {
+                    val conv = incomingConversation ?: return
+                    repository.sendVoiceSignal(
+                        conv,
+                        mapOf("type" to "call_reject", "toUserId" to from, "channelId" to null)
+                    )
+                    return
+                }
+                conversationId = incomingConversation
+                peerId = from
+                peerName = payload.get("fromUsername")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                state = MessengerVoiceUiState(
+                    phase = "incoming",
+                    conversationId = incomingConversation,
+                    peerId = from,
+                    peerName = peerName,
+                    speakerphone = speakerphone
+                )
+                publish(null)
+                return
+            }
+            "call_reject", "call_hangup" -> {
+                if (peerId == null || peerId == from) reset()
+                return
+            }
+            "call_answer" -> {
+                if (state.phase == "outgoing" && peerId == from) {
+                    state = state.copy(phase = "connecting")
+                    publish(null)
+                    runCatching {
+                        ensureFactory()
+                        val connection = createPeer(from)
+                        val offer = createOffer(connection)
+                        setLocal(connection, offer)
+                        sendSignal("call_sdp_offer", from, sdp = offer, channelId = null)
+                    }.onFailure { reset(it.message ?: "Не удалось создать SDP offer.") }
+                }
+                return
+            }
+            "call_sdp_offer" -> {
+                if (peerId != from) return
+                val offer = parseSdp(payload) ?: return
+                runCatching {
+                    ensureFactory()
+                    state = state.copy(phase = "connecting")
+                    publish(null)
+                    handleIncomingOffer(from, offer, false)
+                }.onFailure { reset(it.message ?: "Не удалось обработать offer.") }
+                return
+            }
+            "call_sdp_answer" -> {
+                if (peerId != from) return
+                val answer = parseSdp(payload) ?: return
+                val connection = peerConnections[from] ?: return
+                runCatching {
+                    setRemote(connection, answer)
+                    flushIce(from, connection)
+                }.onFailure { publish(it.message) }
+                return
+            }
+            "call_ice" -> {
+                if (peerId != from) return
+                val candidate = parseCandidate(payload) ?: return
+                val connection = peerConnections[from]
+                if (connection == null || connection.remoteDescription == null) {
+                    pendingIce.getOrPut(from) { mutableListOf() }.add(candidate)
+                } else {
+                    runCatching { connection.addIceCandidate(candidate) }
+                }
+                return
+            }
+            "vc_offer", "vc_answer", "vc_ice" -> {
+                if (voiceChannelId == null || incomingChannel != voiceChannelId) return
+                runCatching {
+                    when (type) {
+                        "vc_offer" -> {
+                            val offer = parseSdp(payload) ?: return
+                            ensureFactory()
+                            handleIncomingOffer(from, offer, true)
+                        }
+                        "vc_answer" -> {
+                            val answer = parseSdp(payload) ?: return
+                            val connection = peerConnections[from] ?: return
+                            setRemote(connection, answer)
+                            flushIce(from, connection)
+                        }
+                        "vc_ice" -> {
+                            val candidate = parseCandidate(payload) ?: return
+                            val connection = peerConnections[from]
+                            if (connection == null || connection.remoteDescription == null) {
+                                pendingIce.getOrPut(from) { mutableListOf() }.add(candidate)
+                            } else {
+                                connection.addIceCandidate(candidate)
+                            }
+                        }
+                    }
+                }.onFailure { publish(it.message) }
+            }
+        }
+    }
+
+    suspend fun handleVoiceEvent(payload: JsonObject) {
+        val channel = payload.get("channelId")?.takeIf { it.isJsonPrimitive }?.asString ?: return
+        if (channel != voiceChannelId) return
+        val userId = payload.get("userId")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+        val action = payload.get("action")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+        val members = payload.get("members")?.takeIf { it.isJsonArray }?.asJsonArray
+        if (members != null) {
+            val parsed = members.mapNotNull { item ->
+                runCatching {
+                    val member = item.asJsonObject
+                    val id = member.get("userId")?.takeIf { it.isJsonPrimitive }?.asString
+                        ?: member.get("user_id")?.takeIf { it.isJsonPrimitive }?.asString
+                        ?: member.get("id")?.takeIf { it.isJsonPrimitive }?.asString
+                        ?: return@runCatching null
+                    VoiceParticipant(
+                        userId = id,
+                        username = member.get("username")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+                        muted = member.get("muted")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false,
+                        deafened = member.get("deafened")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false,
+                        serverMuted = member.get("serverMuted")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false
+                    )
+                }.getOrNull()
+            }
+            state = state.copy(participants = parsed)
+        }
+        if (action == "join" && userId.isNotBlank() && userId != myUserId && myUserId < userId) {
+            runCatching { offerTo(userId) }.onFailure { publish(it.message) }
+        }
+        if (action == "leave" && userId.isNotBlank()) {
+            peerConnections.remove(userId)?.let {
+                it.close()
+                it.dispose()
+            }
+            pendingIce.remove(userId)
+        }
+        publish()
+    }
+
+    suspend fun handleVoiceMod(payload: JsonObject) {
+        val userId = payload.get("userId")?.takeIf { it.isJsonPrimitive }?.asString ?: return
+        if (userId != myUserId) return
+        when (payload.get("action")?.takeIf { it.isJsonPrimitive }?.asString) {
+            "disconnect" -> leaveVoiceChannel()
+            "mute" -> {
+                muted = payload.get("enabled")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true
+                localTrack?.setEnabled(!muted)
+                publish()
+            }
+            "deafen" -> {
+                val deafen = payload.get("enabled")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true
+                speakerphone = !deafen
+                applyAudioRoute()
+                publish()
+            }
+        }
+    }
+
+    private fun closePeerConnections() {
+        peerConnections.values.forEach { connection ->
+            runCatching { connection.close() }
+            runCatching { connection.dispose() }
+        }
+        peerConnections.clear()
+        pendingIce.clear()
+    }
+
+    private fun reset(error: String? = null) {
+        closePeerConnections()
+        localTrack?.setEnabled(false)
+        localTrack?.dispose()
+        localTrack = null
+        audioSource?.dispose()
+        audioSource = null
+        runCatching { factory?.dispose() }
+        factory = null
+        runCatching { audioModule?.release() }
+        audioModule = null
+        audioManager.mode = AudioManager.MODE_NORMAL
+        @Suppress("DEPRECATION")
+        run { audioManager.isSpeakerphoneOn = false }
+        conversationId = null
+        peerId = null
+        peerName = ""
+        voiceChannelId = null
+        muted = false
+        speakerphone = true
+        iceServers = emptyList()
+        state = MessengerVoiceUiState(error = error)
+        onState(state)
+    }
+
+    fun close() {
+        reset()
+        scope.cancel()
+    }
+}

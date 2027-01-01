@@ -325,6 +325,77 @@ class MessengerRepository(
         Unit
     }
 
+    suspend fun loadRtcIceServers(): Result<List<IceServerConfig>> = apiCall {
+        val root = requireJsonObject(api.getRtcConfig())
+        val array = root.get("iceServers")?.asJsonArrayOrNull() ?: JsonArray()
+        val parsed = array.mapNotNull { element ->
+            runCatching {
+                val obj = element.asJsonObject
+                val urlElement = obj.get("urls")
+                val urls = when {
+                    urlElement == null || urlElement.isJsonNull -> emptyList()
+                    urlElement.isJsonArray -> urlElement.asJsonArray.mapNotNull {
+                        runCatching { it.asString }.getOrNull()?.takeIf(String::isNotBlank)
+                    }
+                    else -> listOf(urlElement.asString).filter(String::isNotBlank)
+                }
+                IceServerConfig(
+                    urls = urls,
+                    username = obj.get("username")?.takeUnless { it.isJsonNull }?.asString,
+                    credential = obj.get("credential")?.takeUnless { it.isJsonNull }?.asString
+                )
+            }.getOrNull()?.takeIf { it.urls.isNotEmpty() }
+        }
+        parsed.ifEmpty { listOf(IceServerConfig(listOf("stun:stun.l.google.com:19302"))) }
+    }
+
+    suspend fun sendVoiceSignal(
+        conversationId: String,
+        body: Map<String, Any?>
+    ): Result<Unit> = apiCall {
+        requireJson(api.sendSignal(conversationId, body))
+        Unit
+    }
+
+    suspend fun joinVoiceChannel(
+        conversationId: String,
+        channelId: String,
+        muted: Boolean
+    ): Result<List<VoiceParticipant>> = apiCall {
+        val root = requireJsonObject(api.joinVoice(conversationId, channelId, mapOf("muted" to muted)))
+        root.get("members")?.asJsonArrayOrNull()?.mapNotNull { item ->
+            runCatching {
+                val obj = item.asJsonObject
+                val id = obj.get("userId")?.takeUnless { it.isJsonNull }?.asString
+                    ?: obj.get("user_id")?.takeUnless { it.isJsonNull }?.asString
+                    ?: obj.get("id")?.takeUnless { it.isJsonNull }?.asString
+                    ?: return@runCatching null
+                VoiceParticipant(
+                    userId = id,
+                    username = obj.get("username")?.takeUnless { it.isJsonNull }?.asString.orEmpty(),
+                    muted = obj.get("muted")?.takeUnless { it.isJsonNull }?.asBoolean ?: false,
+                    deafened = obj.get("deafened")?.takeUnless { it.isJsonNull }?.asBoolean ?: false,
+                    serverMuted = obj.get("serverMuted")?.takeUnless { it.isJsonNull }?.asBoolean ?: false
+                )
+            }.getOrNull()
+        }.orEmpty()
+    }
+
+    suspend fun leaveVoiceChannel(conversationId: String, channelId: String): Result<Unit> = apiCall {
+        requireJson(api.leaveVoice(conversationId, channelId))
+        Unit
+    }
+
+    suspend fun updateVoiceState(
+        conversationId: String,
+        channelId: String,
+        muted: Boolean,
+        deafened: Boolean
+    ): Result<Unit> = apiCall {
+        requireJson(api.setVoiceState(conversationId, channelId, mapOf("muted" to muted, "deafened" to deafened)))
+        Unit
+    }
+
     suspend fun loadProfile(userId: String): Result<MessengerUser> = apiCall {
         val root = requireJsonObject(api.getUserProfile(userId))
         val user = root.get("user") ?: root

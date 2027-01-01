@@ -183,3 +183,31 @@ data class InvitePreview(
     val uses: Int = 0,
     val maxUses: Int? = null
 )
+
+
+data class IceServerConfig(
+    val urls: List<String> = emptyList(),
+    val username: String? = null,
+    val credential: String? = null
+)
+
+data class VoiceParticipant(
+    val userId: String,
+    val username: String = "",
+    val muted: Boolean = false,
+    val deafened: Boolean = false,
+    val serverMuted: Boolean = false
+)
+
+data class MessengerVoiceUiState(
+    val phase: String = "idle",
+    val conversationId: String? = null,
+    val peerId: String? = null,
+    val peerName: String = "",
+    val channelId: String? = null,
+    val muted: Boolean = false,
+    val speakerphone: Boolean = true,
+    val connectedPeers: Int = 0,
+    val participants: List<VoiceParticipant> = emptyList(),
+    val error: String? = null
+)
