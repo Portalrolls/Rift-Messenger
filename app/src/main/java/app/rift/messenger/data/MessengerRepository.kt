@@ -149,6 +149,43 @@ class MessengerRepository(
         Unit
     }
 
+    suspend fun loadStickerInventory(): Result<MessengerStickerInventory> = apiCall {
+        val mineRoot = requireJsonObject(api.getMyStickers())
+        val stickerItems = mineRoot.get("stickers")?.asJsonArrayOrNull() ?: JsonArray()
+        val catalogRoot = requireJsonObject(api.getStickerCatalog())
+        val packItems = catalogRoot.get("packs")?.asJsonArrayOrNull() ?: JsonArray()
+
+        fun absoluteAssetUrl(raw: String): String {
+            val value = raw.trim()
+            if (value.isBlank() || value.startsWith("https://") || value.startsWith("http://") ||
+                value.startsWith("data:") || value.startsWith("content:")) return value
+            return BuildConfig.MESSENGER_API_BASE.trimEnd('/') + "/" + value.trimStart('/')
+        }
+
+        val mine = stickerItems.mapNotNull { item ->
+            runCatching {
+                val sticker = gson.fromJson(item, MessengerSticker::class.java)
+                sticker.copy(url = absoluteAssetUrl(sticker.url))
+            }.getOrNull()
+        }
+
+        val catalog = packItems.mapNotNull { item ->
+            runCatching {
+                val pack = gson.fromJson(item, MessengerStickerPack::class.java)
+                val cover = pack.cover?.let { it.copy(url = absoluteAssetUrl(it.url)) }
+                pack.copy(cover = cover)
+            }.getOrNull()
+        }
+
+        MessengerStickerInventory(mine = mine, catalog = catalog)
+    }
+
+    suspend fun setStickerPack(pack: String, add: Boolean): Result<Unit> = apiCall {
+        require(pack.isNotBlank()) { "Не указан набор стикеров." }
+        requireJson(api.setStickerPack(mapOf("pack" to pack, "add" to add)))
+        Unit
+    }
+
     suspend fun loadProfile(userId: String): Result<MessengerUser> = apiCall {
         val root = requireJsonObject(api.getUserProfile(userId))
         val user = root.get("user") ?: root
