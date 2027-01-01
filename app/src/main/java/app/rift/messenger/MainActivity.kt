@@ -606,6 +606,8 @@ private fun FriendsScreen(
                 colors = ButtonDefaults.buttonColors(containerColor = RiftRed),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 7.dp)
             ) {
+                RiftSvgIcon(R.raw.upstream_invite, null, 14.dp)
+                Spacer(Modifier.width(6.dp))
                 Text("Добавить", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
         }
@@ -1367,6 +1369,14 @@ private fun MessageRow(
                         clipboard.setText(AnnotatedString(message.body.orEmpty()))
                     }
                 )
+                DropdownMenuItem(
+                    text = { Text("Копировать ID сообщения", color = RiftText) },
+                    leadingIcon = { RiftSvgIcon(R.raw.upstream_copyid, null, 17.dp) },
+                    onClick = {
+                        menuExpanded = false
+                        clipboard.setText(AnnotatedString(message.id))
+                    }
+                )
                 if (canDeleteForEveryone && !message.deleted) {
                     DropdownMenuItem(
                         text = { Text("Изменить сообщение", color = RiftText) },
@@ -1381,7 +1391,7 @@ private fun MessageRow(
                 }
                 DropdownMenuItem(
                     text = { Text("Удалить у меня", color = RiftRed) },
-                    leadingIcon = { Icon(Icons.Default.Close, null, tint = RiftRed) },
+                    leadingIcon = { RiftSvgIcon(R.raw.upstream_delete, null, 17.dp) },
                     onClick = { menuExpanded = false; onDeleteForMe() }
                 )
                 DropdownMenuItem(
@@ -1498,7 +1508,7 @@ private fun ProfileScreen(
                             colors = ButtonDefaults.buttonColors(containerColor = RiftRed),
                             shape = RoundedCornerShape(13.dp)
                         ) {
-                            Icon(Icons.Default.ChatBubble, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            RiftSvgIcon(R.raw.upstream_chat, null, 16.dp)
                             Spacer(Modifier.width(8.dp))
                             Text("Написать", color = Color.White, fontWeight = FontWeight.Bold)
                         }
