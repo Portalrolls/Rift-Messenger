@@ -678,6 +678,49 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun forwardMessage(message: MessengerMessage, recipient: MessengerUser) {
+        val userId = recipient.id?.takeIf { it.isNotBlank() } ?: return
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, error = null)
+            repository.openDm(userId).onSuccess { destination ->
+                val text = buildString {
+                    append("Пересланное сообщение от ")
+                    append(message.senderUsername ?: "Игрок")
+                    append(":\n")
+                    if (!message.body.isNullOrBlank()) append(message.body)
+                    val attachment = message.attachment
+                    if (attachment != null) {
+                        if (isNotEmpty()) append("\n")
+                        append("Вложение: ")
+                        append(attachment.name ?: "файл")
+                        attachment.url?.takeIf { it.isNotBlank() }?.let {
+                            append("\n")
+                            append(it)
+                        }
+                    }
+                }
+                repository.send(destination.id, text)
+                    .onSuccess { refreshAll() }
+                    .onFailure { _state.value = _state.value.copy(error = it.message) }
+            }.onFailure {
+                _state.value = _state.value.copy(error = it.message)
+            }
+            _state.value = _state.value.copy(busy = false)
+        }
+    }
+
+    fun reportMessage(messageId: String, reason: String) {
+        val conversation = _state.value.activeConversation ?: return
+        viewModelScope.launch {
+            repository.sendReport(
+                reason = reason,
+                targetType = "message",
+                targetId = messageId,
+                conversationId = conversation.id
+            ).onFailure { _state.value = _state.value.copy(error = it.message) }
+        }
+    }
+
     fun editMessage(messageId: String, text: String) {
         val conversation = _state.value.activeConversation ?: return
         viewModelScope.launch {

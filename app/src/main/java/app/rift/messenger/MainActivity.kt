@@ -1033,6 +1033,7 @@ private fun ChatScreen(
     var showMembers by remember { mutableStateOf(false) }
     var showServerRoles by remember { mutableStateOf(false) }
     var inviteValue by remember { mutableStateOf<String?>(null) }
+    var forwardingMessage by remember { mutableStateOf<MessengerMessage?>(null) }
     val clipboard = LocalClipboardManager.current
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -1156,6 +1157,8 @@ private fun ChatScreen(
                         onPin = { viewModel.pinMessage(message.id, it) },
                         onDeleteForMe = { viewModel.deleteForMe(message.id) },
                         onDeleteForEveryone = { viewModel.deleteForEveryone(message.id) },
+                        onForward = { forwardingMessage = message },
+                        onReport = { viewModel.reportMessage(message.id, it) },
                         onReply = {
                             replyTo = message.id
                             replyPreview = message.body ?: message.attachment?.name ?: "Вложение"
@@ -1401,6 +1404,18 @@ private fun ChatScreen(
         )
     }
 
+    if (forwardingMessage != null) {
+        ForwardMessageDialog(
+            friends = state.friends,
+            message = forwardingMessage!!,
+            onSelect = { user ->
+                forwardingMessage?.let { viewModel.forwardMessage(it, user) }
+                forwardingMessage = null
+            },
+            onDismiss = { forwardingMessage = null }
+        )
+    }
+
     if (inviteValue != null) {
         AlertDialog(
             onDismissRequest = { inviteValue = null },
@@ -1527,6 +1542,8 @@ private fun MessageRow(
     onFavorite: () -> Unit,
     onDeleteForMe: () -> Unit,
     onDeleteForEveryone: () -> Unit,
+    onForward: () -> Unit,
+    onReport: (String) -> Unit,
     onReply: () -> Unit,
     onPin: (Boolean) -> Unit,
     onEdit: (String) -> Unit,
@@ -1535,6 +1552,8 @@ private fun MessageRow(
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     var editDialog by remember { mutableStateOf(false) }
+    var reportDialog by remember { mutableStateOf(false) }
+    var reportReason by remember { mutableStateOf("") }
     var editText by remember(message.id) { mutableStateOf(message.body.orEmpty()) }
     val clipboard = LocalClipboardManager.current
     val stickerId = Regex("^\\[\\[sticker:(\\d+)]]$").matchEntire(message.body.orEmpty())
@@ -1687,6 +1706,11 @@ private fun MessageRow(
                         clipboard.setText(AnnotatedString(message.id))
                     }
                 )
+                DropdownMenuItem(
+                    text = { Text("Переслать", color = RiftText) },
+                    leadingIcon = { RiftSvgIcon(R.raw.upstream_forward, null, 17.dp) },
+                    onClick = { menuExpanded = false; onForward() }
+                )
                 if (canDeleteForEveryone && !message.deleted) {
                     DropdownMenuItem(
                         text = { Text("Изменить сообщение", color = RiftText) },
@@ -1709,6 +1733,13 @@ private fun MessageRow(
                     leadingIcon = { RiftSvgIcon(R.raw.upstream_reaction, null, 17.dp) },
                     onClick = { menuExpanded = false; onReact("❤️") }
                 )
+                if (!isOwn && !message.deleted) {
+                    DropdownMenuItem(
+                        text = { Text("Сообщить о нарушении", color = RiftRed) },
+                        leadingIcon = { RiftSvgIcon(R.raw.upstream_report, null, 17.dp) },
+                        onClick = { menuExpanded = false; reportDialog = true }
+                    )
+                }
             }
         }
     }
@@ -1740,6 +1771,96 @@ private fun MessageRow(
             containerColor = RiftPanel
         )
     }
+    if (reportDialog) {
+        AlertDialog(
+            onDismissRequest = { reportDialog = false },
+            title = { Text("Сообщить о нарушении", color = RiftText) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Опиши, что именно нарушает правила.", color = RiftMuted, fontSize = 12.sp)
+                    OutlinedTextField(
+                        value = reportReason,
+                        onValueChange = { reportReason = it.take(500) },
+                        placeholder = { Text("Причина жалобы", color = RiftMuted) },
+                        minLines = 3,
+                        maxLines = 5,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = RiftText,
+                            unfocusedTextColor = RiftText,
+                            focusedBorderColor = RiftRed,
+                            unfocusedBorderColor = RiftBorder
+                        )
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = reportReason.isNotBlank(),
+                    onClick = {
+                        reportDialog = false
+                        onReport(reportReason.trim())
+                        reportReason = ""
+                    }
+                ) { Text("Отправить", color = RiftRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { reportDialog = false }) { Text("Отмена", color = RiftMuted) }
+            },
+            containerColor = RiftPanel
+        )
+    }
+}
+
+@Composable
+private fun ForwardMessageDialog(
+    friends: List<MessengerUser>,
+    message: MessengerMessage,
+    onSelect: (MessengerUser) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Переслать сообщение", color = RiftText) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    message.body?.takeIf { it.isNotBlank() } ?: (message.attachment?.name ?: "Вложение"),
+                    color = RiftMuted,
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (friends.isEmpty()) {
+                    Text("Список друзей пока пуст.", color = RiftMuted, fontSize = 12.sp)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 300.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        items(friends, key = { it.id ?: it.username.orEmpty() }) { friend ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onSelect(friend) }
+                                    .padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RiftAvatar(url = friend.avatarUrl ?: friend.skinUrl, label = friend.username ?: "?", size = 34.dp)
+                                Spacer(Modifier.width(9.dp))
+                                Text(friend.username ?: "Игрок", color = RiftText, fontSize = 12.sp)
+                                Spacer(Modifier.weight(1f))
+                                RiftSvgIcon(R.raw.upstream_forward, null, 16.dp)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Закрыть", color = RiftRed) }
+        },
+        containerColor = RiftPanel
+    )
 }
 
 @Composable
