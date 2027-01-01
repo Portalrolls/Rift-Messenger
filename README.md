@@ -35,7 +35,7 @@ The Microsoft access token is used only in memory to complete the Xbox/Minecraft
 
 ## Build
 
-Open this project in Android Studio with JDK 17 and Android SDK 36, sync Gradle, complete the MSAL registration steps above, then run the `app` configuration.
+Open this project in Android Studio with JDK 17 and Android SDK 37, sync Gradle 9.3.1 / Android Gradle Plugin 9.1.1, complete the MSAL registration steps above, then run the `app` configuration.
 
 ## Attribution
 
