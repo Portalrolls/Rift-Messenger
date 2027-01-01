@@ -100,6 +100,7 @@ import app.rift.messenger.auth.MicrosoftSignInManager
 import app.rift.messenger.data.Conversation
 import app.rift.messenger.data.MessengerMessage
 import app.rift.messenger.data.MessengerUser
+import app.rift.messenger.data.Channel
 import coil3.compose.AsyncImage
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -693,6 +694,8 @@ private fun ChatScreen(
     var plusExpanded by remember { mutableStateOf(false) }
     var emojiExpanded by remember { mutableStateOf(false) }
     var callInfo by remember { mutableStateOf(false) }
+    var showChannels by remember { mutableStateOf(false) }
+    var showMembers by remember { mutableStateOf(false) }
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(viewModel::sendAttachment)
@@ -732,8 +735,17 @@ private fun ChatScreen(
             ) {
                 Icon(Icons.Default.Person, contentDescription = "Профиль", tint = RiftMuted)
             }
-            IconButton(onClick = { callInfo = true }) {
-                Icon(Icons.Default.Call, contentDescription = "Звонок", tint = RiftMuted)
+            if (state.serverDetails != null) {
+                IconButton(onClick = { showChannels = true }) {
+                    Icon(Icons.Default.Tag, contentDescription = "Каналы", tint = RiftMuted)
+                }
+                IconButton(onClick = { showMembers = true }) {
+                    Icon(Icons.Default.Group, contentDescription = "Участники", tint = RiftMuted)
+                }
+            } else {
+                IconButton(onClick = { callInfo = true }) {
+                    Icon(Icons.Default.Call, contentDescription = "Звонок", tint = RiftMuted)
+                }
             }
         }
 
@@ -1222,6 +1234,94 @@ private fun ProfileScreen(
             }
         }
     }
+}
+
+@Composable
+private fun ChannelPickerDialog(
+    channels: List<Channel>,
+    selectedChannelId: String?,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val textChannels = channels.filter { it.kind == "text" }.sortedBy { it.position }
+    val voiceChannels = channels.filter { it.kind == "voice" }.sortedBy { it.position }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Каналы", color = RiftText) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (textChannels.isEmpty() && voiceChannels.isEmpty()) {
+                    Text("В этом сообществе пока нет доступных каналов.", color = RiftMuted)
+                }
+                textChannels.forEach { channel ->
+                    Surface(
+                        color = if (channel.id == selectedChannelId) Color(0xFF34313A) else RiftPanel,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().clickable { onSelect(channel.id) }
+                    ) {
+                        Row(Modifier.padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Tag, null, tint = RiftMuted, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(channel.name, color = RiftText, fontSize = 13.sp)
+                        }
+                    }
+                }
+                if (voiceChannels.isNotEmpty()) {
+                    Spacer(Modifier.height(5.dp))
+                    Text("ГОЛОСОВЫЕ КОМНАТЫ", color = RiftMuted, fontSize = 9.sp, letterSpacing = 1.sp)
+                    voiceChannels.forEach { channel ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.HeadsetMic, null, tint = RiftMuted, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(channel.name, color = RiftMuted, fontSize = 12.sp)
+                            Spacer(Modifier.weight(1f))
+                            Text("Голосовой модуль позже", color = RiftMuted, fontSize = 9.sp)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Закрыть", color = RiftRed) }
+        },
+        containerColor = RiftPanel
+    )
+}
+
+@Composable
+private fun MemberListDialog(
+    members: List<MessengerUser>,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Участники · ${members.size}", color = RiftText) },
+        text = {
+            if (members.isEmpty()) {
+                Text("Список участников не был передан сервером.", color = RiftMuted)
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(members, key = { it.id ?: it.username.orEmpty() }) { member ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RiftAvatar(url = member.avatarUrl ?: member.skinUrl, label = member.username ?: "?", size = 34.dp)
+                            Spacer(Modifier.width(9.dp))
+                            Column {
+                                Text(member.username ?: "Игрок", color = RiftText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Text(statusLabel(member.presenceStatus), color = RiftMuted, fontSize = 10.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Закрыть", color = RiftRed) }
+        },
+        containerColor = RiftPanel
+    )
 }
 
 @Composable
