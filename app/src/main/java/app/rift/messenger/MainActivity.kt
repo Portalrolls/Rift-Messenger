@@ -1082,7 +1082,6 @@ private fun ChatScreen(
                         onPin = { viewModel.pinMessage(message.id, it) },
                         onDeleteForMe = { viewModel.deleteForMe(message.id) },
                         onDeleteForEveryone = { viewModel.deleteForEveryone(message.id) },
-                        onPin = { viewModel.pinMessage(message.id, it) },
                         onReply = {
                             replyTo = message.id
                             replyPreview = message.body ?: message.attachment?.name ?: "Вложение"
