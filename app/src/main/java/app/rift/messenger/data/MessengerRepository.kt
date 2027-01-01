@@ -1,5 +1,6 @@
 package app.rift.messenger.data
 
+import app.rift.messenger.BuildConfig
 import app.rift.messenger.security.TokenVault
 import com.google.gson.Gson
 import com.google.gson.JsonArray
