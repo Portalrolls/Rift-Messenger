@@ -40,19 +40,30 @@ class BackgroundSync : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val nm = getSystemService(NotificationManager::class.java)
+        // Старый канал мог остаться с повышенной важностью (её нельзя понизить) — удаляем его.
+        runCatching { nm?.deleteNotificationChannel("rift_background") }
         nm?.createNotificationChannel(NotificationChannel(CHANNEL, "Фоновая связь", NotificationManager.IMPORTANCE_MIN).apply {
-            description = "Держит соединение, чтобы сообщения приходили, когда приложение свернуто"
+            description = "Служебная: держит соединение, когда приложение свернуто. Можно скрыть в настройках системы"
             setShowBadge(false)
+            setSound(null, null)
+            enableVibration(false)
+            lockscreenVisibility = Notification.VISIBILITY_SECRET
         })
         val open = PendingIntent.getActivity(this, 7, Intent(this, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
         val n = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_notification)
             .setContentTitle("Rift Messenger")
-            .setContentText("На связи: уведомления о сообщениях включены")
             .setContentIntent(open)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setVisibility(Notification.VISIBILITY_SECRET)
+            .apply { if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_DEFERRED) }
             .build()
+        // Уже запущен — уведомление не пересоздаём, чтобы оно не всплывало при каждом возврате.
+        if (running && stream != null) return START_STICKY
         runCatching {
             if (Build.VERSION.SDK_INT >= 34) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
             else startForeground(ID, n)
@@ -96,13 +107,13 @@ class BackgroundSync : Service() {
             channelId == null && (conversationId == null || conversationId !in snap.titles)
         if (!direct && !mentioned) return
         val sender = m.senderId?.let { snap.names[it] } ?: m.senderUsername ?: "Сообщение"
-        val title = if (direct) sender else sender + " · " + (conversationId?.let { snap.titles[it] } ?: "сервер")
+        val title = if (direct) "Личное сообщение" else (conversationId?.let { snap.titles[it] } ?: "Сервер")
         val text = when {
             m.attachment != null && body.isBlank() -> if (m.attachment.isImage) "Изображение" else "Вложение: " + (m.attachment.name ?: "файл")
             body.startsWith("[[sticker:") -> "Стикер"
             body.isBlank() -> "Новое сообщение"
             else -> body.take(300)
-        }
+        }.let { "$sender: $it" }
         Notifications.show(this, if (direct) Notifications.MESSAGES else Notifications.MENTIONS, title, text,
             key = "conv_" + (conversationId ?: sender), conversationId = conversationId)
     }
@@ -117,7 +128,7 @@ class BackgroundSync : Service() {
     }
 
     companion object {
-        private const val CHANNEL = "rift_background"
+        private const val CHANNEL = "rift_background_quiet"
         private const val ID = 4107
         @Volatile var running = false
         @Volatile var appVisible = true

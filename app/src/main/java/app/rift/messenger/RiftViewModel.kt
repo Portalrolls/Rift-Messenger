@@ -462,12 +462,12 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
         val direct = conversation?.isDirect == true || conversation == null && channelId == null
         if (!direct && !mentioned) return
         val sender = st.nameOf(message.senderId, message.senderUsername)
-        val title = if (direct) sender else sender + " · " + (conversation?.title ?: "сервер")
+        val title = if (direct) "Личное сообщение" else (conversation?.title ?: "Сервер")
         val text = when {
             message.attachment != null && body.isBlank() -> if (message.attachment.isImage) "Изображение" else "Вложение: " + (message.attachment.name ?: "файл")
             body.startsWith("[[sticker:") -> "Стикер"
             else -> body.take(300)
-        }
+        }.let { "$sender: $it" }
         Notifications.show(getApplication(), if (direct) Notifications.MESSAGES else Notifications.MENTIONS, title, text,
             key = "conv_" + (conversationId ?: sender), conversationId = conversationId)
     }
