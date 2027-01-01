@@ -18,6 +18,7 @@ android {
         versionCode = 2
         versionName = "0.2.0"
 
+        buildConfigField("String", "MICROSOFT_CLIENT_ID", "\"c36a9fb6-4f2a-41ff-90bd-ae7cc92031eb\"")
         buildConfigField("String", "MESSENGER_API_BASE", "\"https://uprojects.site/client/\"")
     }
 
@@ -63,8 +64,6 @@ dependencies {
     implementation("com.squareup.retrofit2:retrofit:2.11.0")
     implementation("com.squareup.retrofit2:converter-gson:2.11.0")
     implementation("com.google.code.gson:gson:2.13.2")
-
-    implementation("com.microsoft.identity.client:msal:8.6.0")
 
     implementation("io.coil-kt.coil3:coil-compose:3.7.0")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.7.0")

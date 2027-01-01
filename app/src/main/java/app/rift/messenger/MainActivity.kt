@@ -143,7 +143,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        microsoftSignIn = MicrosoftSignInManager(applicationContext)
+        microsoftSignIn = MicrosoftSignInManager()
         setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
             RiftApp(
@@ -350,7 +350,7 @@ private fun SignInScreen(
                     )
                 }
                 Text(
-                    "Для входа требуется настроить Microsoft Client ID и Android redirect URI.",
+                    "Вход через Microsoft Prism Public Client с PKCE. После него Rift создаёт персональную сессию MC-Messenger.",
                     color = RiftMuted,
                     fontSize = 10.sp,
                     lineHeight = 15.sp
