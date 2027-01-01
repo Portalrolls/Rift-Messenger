@@ -45,6 +45,8 @@ object RiftPrefs {
         private set
     /** dark | light | oled */
     var theme by mutableStateOf("dark")
+    /** Оформление клиента: "rift" — как MC-Messenger, "social" — нижние вкладки Undefined Social. */
+    var uiMode by mutableStateOf("rift")
         private set
     /** "" — без фона, "1".."8" — обои MC-Messenger, "img" / "video" — свой файл в filesDir. */
     var wallpaper by mutableStateOf("")
@@ -65,11 +67,13 @@ object RiftPrefs {
         uiScale = s.getFloat("ui_scale", 1f)
         language = s.getString("language", "ru") ?: "ru"
         theme = s.getString("theme", "dark") ?: "dark"
+        uiMode = s.getString("ui_mode", "rift") ?: "rift"
         wallpaper = s.getString("wallpaper", "") ?: ""
         wallpaperBlur = s.getBoolean("wallpaper_blur", true)
     }
 
     fun pickScale(v: Float) { uiScale = v; store?.edit()?.putFloat("ui_scale", v)?.apply() }
+    fun pickUiMode(v: String) { uiMode = v; store?.edit()?.putString("ui_mode", v)?.apply() }
     fun pickTheme(v: String) { theme = v; store?.edit()?.putString("theme", v)?.apply() }
     fun pickWallpaper(v: String) { wallpaper = v; store?.edit()?.putString("wallpaper", v)?.apply() }
     fun pickWallpaperBlur(v: Boolean) { wallpaperBlur = v; store?.edit()?.putBoolean("wallpaper_blur", v)?.apply() }
@@ -98,6 +102,7 @@ object RiftPrefs {
             "ui_sounds" -> uiSounds = on; "call_sounds" -> callSounds = on; "message_sounds" -> messageSounds = on
             else -> notifications = on
         }
+        Sounds.ui(if (on) "toggle-on" else "toggle-off")
         store?.edit()?.putBoolean(key, on)?.apply()
     }
 }

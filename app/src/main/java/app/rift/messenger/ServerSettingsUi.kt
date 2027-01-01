@@ -236,7 +236,7 @@ internal fun SelectField(options: List<Pair<String, String>>, value: String, onC
                 options.forEach { (k, label) ->
                     val on = k == value
                     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp).clip(RoundedCornerShape(8.dp)).background(if (on) RiftPanelRaised else Color.Transparent)
-                        .clickable { open = false; onChange(k) }.padding(horizontal = 12.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+                        .clickable { Sounds.ui("select"); open = false; onChange(k) }.padding(horizontal = 12.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(label, color = if (on) RiftRed else RiftText, fontSize = 14.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.weight(1f))
                         if (on) Text("✓", color = RiftRed, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     }

@@ -5,7 +5,6 @@ import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.SoundPool
-import android.media.ToneGenerator
 
 /**
  * Звуки как в MC-Messenger (chatsV2/sounds.ts): рингтоны входящего/исходящего звонка (loop),
@@ -20,18 +19,24 @@ object Sounds {
     private val ids = HashMap<String, Int>()
     private val volume = mapOf("incoming" to 0.7f, "outgoing" to 0.55f, "connect" to 0.75f, "hangup" to 0.7f,
         "reject" to 0.7f, "send" to 0.55f, "message" to 0.65f)
-    private var lastTap = 0L
-    private val tone by lazy { runCatching { ToneGenerator(AudioManager.STREAM_SYSTEM, 18) }.getOrNull() }
+    private var lastUi = 0L
+    private val uiIds = HashMap<String, Int>()
+    /** Громкость пака Zen (uisfx) с усилением ×4, как UI_SFX_GAIN в ui-sfx.ts. */
+    private val uiVolume = mapOf("press" to 0.2f, "release" to 0.18f, "select" to 0.2f, "toggle-on" to 0.2f, "toggle-off" to 0.18f,
+        "open" to 0.18f, "close" to 0.17f, "back" to 0.17f, "success" to 0.23f, "error" to 0.22f)
 
     fun init(context: Context) {
         if (app != null) return
         app = context.applicationContext
-        val p = SoundPool.Builder().setMaxStreams(4).setAudioAttributes(
+        val p = SoundPool.Builder().setMaxStreams(6).setAudioAttributes(
             AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()).build()
         pool = p
         listOf("connect", "hangup", "reject", "send", "message").forEach { k ->
             runCatching { context.assets.openFd("mc/sounds/$k.mp3").use { ids[k] = p.load(it, 1) } }
+        }
+        uiVolume.keys.forEach { k ->
+            runCatching { context.assets.openFd("mc/uisfx/$k.ogg").use { uiIds[k] = p.load(it, 1) } }
         }
     }
 
@@ -76,14 +81,25 @@ object Sounds {
         ringKind = null
     }
 
-    /** Короткий щелчок интерфейса (кнопки, вкладки). */
-    fun tap() {
+    /** Звук интерфейса из пака Zen: press, select, toggle-on/off, open, close, back, success, error. */
+    fun ui(cue: String) {
         if (!RiftPrefs.uiSounds) return
         val now = System.currentTimeMillis()
-        if (now - lastTap < 60) return
-        lastTap = now
-        runCatching { tone?.startTone(ToneGenerator.TONE_PROP_BEEP2, 18) }
+        if (now - lastUi < 70) return
+        lastUi = now
+        val id = uiIds[cue] ?: return
+        val v = ((uiVolume[cue] ?: 0.2f) * 4f).coerceAtMost(1f)
+        runCatching { pool?.play(id, v, v, 0, 0, 1f) }
     }
+
+    /** Нажатие: если за этот жест уже прозвучал свой звук (переключатель, выбор), щелчок не дублируем. */
+    fun tap() {
+        if (System.currentTimeMillis() - lastUi < 150) return
+        ui("press")
+    }
+
+    /** Долгое нажатие открывает меню. */
+    fun longPress() = ui("open")
 
     /** Переходы фаз звонка → звуки, как в rtc.ts. */
     fun onVoicePhase(prev: String, next: String) {

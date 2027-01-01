@@ -28,6 +28,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -240,7 +243,17 @@ internal fun ChatView(
                                 onReact = { e -> viewModel.react(row.message.id, e) },
                                 gallery = row.gallery,
                                 onOpenImage = { i -> viewGallery = (row.gallery ?: listOf(row.message)) to i },
-                                onReplyClick = {}
+                                onReplyClick = {},
+                                onSwipeLeft = if (row.message.deleted) null else ({ viewModel.setReplyTo(row.message) }),
+                                swipeRight = when {
+                                    row.message.deleted -> null
+                                    row.message.senderId != null && row.message.senderId == me?.id && !row.message.body.isNullOrBlank() &&
+                                        !STICKER_RE.matches(row.message.body) -> "newchatV2/edit.svg" to {
+                                            editing = row.message; field = TextFieldValue(row.message.body, TextRange(row.message.body.length))
+                                        }
+                                    row.message.senderId == me?.id -> null
+                                    else -> "newchatV2/forward.svg" to { forwarding = row.message }
+                                }
                             )
                         }
                     }
@@ -417,6 +430,8 @@ private fun MessageItem(
     onOpenImage: (Int) -> Unit,
     onReplyClick: () -> Unit,
     gallery: List<MessengerMessage>? = null,
+    onSwipeLeft: (() -> Unit)? = null,
+    swipeRight: Pair<String, () -> Unit>? = null,
 ) {
     val sender = state.person(message.senderId) ?: MessengerUser(id = message.senderId, username = message.senderUsername)
     val name = state.nameOf(message.senderId, message.senderUsername)
@@ -428,6 +443,7 @@ private fun MessageItem(
         state.serverRoles.filter { it.id in sender.roleIds }.maxByOrNull { it.position }?.let { parseColor(it.color) }
     }
     val uri = LocalUriHandler.current
+    SwipeToAct(onSwipeLeft, swipeRight) {
     Row(
         Modifier.fillMaxWidth()
             .background(if (mentioned) RiftMention.copy(alpha = 0.08f) else Color.Transparent)
@@ -495,6 +511,7 @@ private fun MessageItem(
                 }
             }
         }
+    }
     }
 }
 
@@ -689,5 +706,62 @@ private fun StickerSheet(state: RiftUiState, onDismiss: () -> Unit, onCatalogTog
                 }
             }
         }
+    }
+}
+
+/**
+ * Свайп по сообщению: влево — ответить, вправо — переслать чужое или изменить своё.
+ * Сообщение едет за пальцем, за ним проявляется значок действия; после порога — щелчок и действие.
+ */
+@Composable
+private fun SwipeToAct(onLeft: (() -> Unit)?, right: Pair<String, () -> Unit>?, content: @Composable () -> Unit) {
+    if (onLeft == null && right == null) { content(); return }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val limit = with(density) { 84.dp.toPx() }
+    val trigger = with(density) { 60.dp.toPx() }
+    val offset = remember { androidx.compose.animation.core.Animatable(0f) }
+    var armed by remember { mutableStateOf(false) }
+    val leftAction by rememberUpdatedState(onLeft)
+    val rightAction by rememberUpdatedState(right)
+    Box(Modifier.fillMaxWidth().pointerInput(onLeft != null, right != null) {
+        detectHorizontalDragGestures(
+            onDragStart = { armed = false },
+            onDragEnd = {
+                val v = offset.value
+                if (armed) {
+                    if (v < 0) leftAction?.invoke() else rightAction?.second?.invoke()
+                }
+                armed = false
+                scope.launch { offset.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 0.8f, stiffness = 600f)) }
+            },
+            onDragCancel = { armed = false; scope.launch { offset.animateTo(0f) } }
+        ) { change, delta ->
+            val next = offset.value + delta
+            val allowed = when {
+                next < 0 && leftAction == null -> 0f
+                next > 0 && rightAction == null -> 0f
+                else -> next.coerceIn(-limit, limit)
+            }
+            if (allowed != offset.value) change.consume()
+            scope.launch { offset.snapTo(allowed) }
+            val nowArmed = kotlin.math.abs(allowed) >= trigger
+            if (nowArmed && !armed) { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); Sounds.ui("select") }
+            armed = nowArmed
+        }
+    }) {
+        val v = offset.value
+        if (v != 0f) {
+            val progress = (kotlin.math.abs(v) / trigger).coerceIn(0f, 1f)
+            val icon = if (v < 0) "newchatV2/reply.svg" else right?.first ?: "newchatV2/forward.svg"
+            Box(Modifier.matchParentSize().padding(horizontal = 18.dp), contentAlignment = if (v < 0) Alignment.CenterEnd else Alignment.CenterStart) {
+                Box(Modifier.size(32.dp).graphicsLayer { scaleX = 0.6f + 0.4f * progress; scaleY = scaleX; alpha = progress }
+                    .clip(CircleShape).background(if (armed) RiftPanelRaised else RiftPanel), contentAlignment = Alignment.Center) {
+                    McIcon(icon, 16.dp, tint = if (armed) RiftText else RiftMuted)
+                }
+            }
+        }
+        Box(Modifier.fillMaxWidth().graphicsLayer { translationX = offset.value }) { content() }
     }
 }

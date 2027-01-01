@@ -238,11 +238,21 @@ class MessengerRepository(
         maxUses: Int? = null,
         expiresAt: String? = null
     ): Result<ServerInvite> = apiCall {
-        val response = requireJsonObject(
+        val root = requireJsonObject(
             api.createInvite(conversationId, mapOf("maxUses" to maxUses, "expiresAt" to expiresAt))
         )
-        val invite = response.get("invite") ?: response
-        gson.fromJson(invite, ServerInvite::class.java)
+        // Как cloudCreateInvite в клиенте: data ?? root, код в invite.token или token, ссылка в deepLink или url.
+        val d = root.get("data")?.takeIf { it.isJsonObject }?.asJsonObject ?: root
+        val inv = d.get("invite")?.takeIf { it.isJsonObject }?.asJsonObject
+        fun str(o: JsonObject?, k: String) = o?.get(k)?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotBlank() }
+        val code = str(inv, "token") ?: str(d, "token") ?: error("Сервер не вернул код приглашения")
+        ServerInvite(
+            token = code,
+            createdBy = inv?.get("inviter")?.takeIf { it.isJsonObject }?.asJsonObject?.let { str(it, "id") },
+            maxUses = maxUses,
+            expiresAt = str(inv, "expiresAt") ?: expiresAt,
+            url = str(d, "deepLink") ?: str(d, "url") ?: str(inv, "url")
+        )
     }
 
     suspend fun joinInvite(token: String): Result<Conversation> = apiCall {

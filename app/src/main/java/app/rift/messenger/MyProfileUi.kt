@@ -159,6 +159,9 @@ internal fun AppSettingsScreen(state: RiftUiState, viewModel: RiftViewModel, onB
                     Text("+", color = RiftMuted, fontSize = 18.sp)
                 }
             }
+            Text("Оформление клиента", color = RiftText, fontSize = 14.sp)
+            SelectField(listOf("rift" to "Rift (как MC-Messenger)", "social" to "Undefined Social (нижние вкладки)"), RiftPrefs.uiMode,
+                onChange = { RiftPrefs.pickUiMode(it) }, title = "Оформление клиента")
             ThemeAndWallpaper(onError = viewModel::showError)
             ToggleRow("Анимации интерфейса", "Плавные переходы между экранами", RiftPrefs.animations) { RiftPrefs.toggle("animations", it) }
             ToggleRow("Новогодний режим", "Снег поверх интерфейса", RiftPrefs.snow) { RiftPrefs.toggle("snow", it) }

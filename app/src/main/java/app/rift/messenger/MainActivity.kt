@@ -172,6 +172,37 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var downAt = 0L
+    private var downX = 0f
+    private var downY = 0f
+    private var moved = false
+    private val slop by lazy { android.view.ViewConfiguration.get(this).scaledTouchSlop.toFloat() }
+    private val longTap = Runnable { if (!moved) { moved = true; Sounds.longPress() } }
+
+    /** Звуки интерфейса для всех кнопок: короткий тап — щелчок, удержание — звук открытия меню. */
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                downAt = ev.eventTime; downX = ev.x; downY = ev.y; moved = false
+                window.decorView.removeCallbacks(longTap)
+                window.decorView.postDelayed(longTap, android.view.ViewConfiguration.getLongPressTimeout().toLong())
+            }
+            android.view.MotionEvent.ACTION_MOVE ->
+                if (!moved && (kotlin.math.abs(ev.x - downX) > slop || kotlin.math.abs(ev.y - downY) > slop)) {
+                    moved = true; window.decorView.removeCallbacks(longTap)
+                }
+            android.view.MotionEvent.ACTION_POINTER_DOWN, android.view.MotionEvent.ACTION_CANCEL -> {
+                moved = true; window.decorView.removeCallbacks(longTap)
+            }
+        }
+        val handled = super.dispatchTouchEvent(ev)
+        if (ev.actionMasked == android.view.MotionEvent.ACTION_UP) {
+            window.decorView.removeCallbacks(longTap)
+            if (!moved && ev.eventTime - downAt < 450) Sounds.tap()
+        }
+        return handled
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -216,6 +247,7 @@ private fun RiftApp(
     var section by rememberSaveable { mutableStateOf(Section.CHATS) }
     var homePage by rememberSaveable { mutableStateOf(HomePage.DMS) }
     var chatOpen by rememberSaveable { mutableStateOf(false) }
+    var socialTab by rememberSaveable { mutableStateOf(SocialTab.FEED) }
     var showMembers by remember { mutableStateOf(false) }
     var profileCard by remember { mutableStateOf<String?>(null) }
     val incomingCallPermission = rememberLauncherForActivityResult(
@@ -237,13 +269,16 @@ private fun RiftApp(
     }
     val inChat = active != null && chatOpen
 
-    BackHandler(enabled = state.profile != null || active != null || section != Section.CHATS || homePage != HomePage.DMS) {
+    val social = RiftPrefs.uiMode == "social"
+    BackHandler(enabled = state.profile != null || active != null || section != Section.CHATS || homePage != HomePage.DMS ||
+        social && socialTab != SocialTab.FEED) {
         when {
             state.profile != null -> viewModel.closeProfile()
             inChat && active?.isServer == true -> chatOpen = false
             active != null -> viewModel.closeConversation()
             section != Section.CHATS -> section = Section.CHATS
-            else -> homePage = HomePage.DMS
+            homePage != HomePage.DMS -> homePage = HomePage.DMS
+            else -> socialTab = SocialTab.FEED
         }
     }
 
@@ -316,7 +351,42 @@ private fun RiftApp(
                         )
                         else -> androidx.compose.animation.Crossfade(section, animationSpec = androidx.compose.animation.core.tween(if (RiftPrefs.animations) 160 else 0), label = "section") { sec ->
                             when (sec) {
-                                Section.CHATS -> Column(Modifier.fillMaxSize()) {
+                                Section.CHATS -> if (RiftPrefs.uiMode == "social") Column(Modifier.fillMaxSize()) {
+                                    Box(Modifier.weight(1f)) {
+                                        when (socialTab) {
+                                            SocialTab.FEED -> Column(Modifier.fillMaxSize()) {
+                                                SocialFeedHeader()
+                                                Box(Modifier.weight(1f)) { NewsScreen(me = state.me, onOpenProfile = { profileCard = it }) }
+                                            }
+                                            SocialTab.PIXI -> app.rift.messenger.agent.PixiAgentScreen(myName = state.me?.shownName.orEmpty(), onBack = { socialTab = SocialTab.FEED })
+                                            SocialTab.MENU -> SocialMenu(state) { item ->
+                                                when (item) {
+                                                    "friends" -> { homePage = HomePage.FRIENDS; socialTab = SocialTab.CHATS }
+                                                    "invites" -> { homePage = HomePage.INVITES; socialTab = SocialTab.CHATS }
+                                                    "discover" -> { homePage = HomePage.DISCOVER; socialTab = SocialTab.CHATS }
+                                                    "news" -> section = Section.NEWS
+                                                    "skins" -> section = Section.SKINS
+                                                    else -> section = Section.SETTINGS
+                                                }
+                                            }
+                                            SocialTab.PROFILE -> AppSettingsScreen(state, viewModel, onBack = { socialTab = SocialTab.FEED }, onOpenProfile = { profileCard = it })
+                                            else -> HomeScreen(
+                                                state = state, viewModel = viewModel, page = homePage, onPage = { homePage = it },
+                                                onOpenChannel = { id -> if (id != state.selectedChannelId) viewModel.selectChannel(id); chatOpen = true },
+                                                onOpenChat = { conv -> viewModel.openConversation(conv) },
+                                                onOpenProfile = { profileCard = it },
+                                                onShowMembers = { showMembers = true },
+                                                onOpenAgent = { socialTab = SocialTab.PIXI },
+                                                onOpenNews = { socialTab = SocialTab.FEED },
+                                                onOpenSkins = { section = Section.SKINS }
+                                            )
+                                        }
+                                    }
+                                    SocialBottomBar(socialTab, state.conversations.sumOf { it.unreadCount }, state) { t ->
+                                        if (t == SocialTab.CHATS && socialTab == SocialTab.CHATS) homePage = HomePage.DMS
+                                        socialTab = t
+                                    }
+                                } else Column(Modifier.fillMaxSize()) {
                                     Box(Modifier.weight(1f)) {
                                         HomeScreen(
                                             state = state, viewModel = viewModel, page = homePage, onPage = { homePage = it },
