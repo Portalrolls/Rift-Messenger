@@ -18,6 +18,7 @@ import app.rift.messenger.data.MessengerRealtime
 import app.rift.messenger.data.MessengerUser
 import app.rift.messenger.data.MessengerSticker
 import app.rift.messenger.data.MessengerStickerPack
+import app.rift.messenger.data.ServerInvite
 import app.rift.messenger.data.ServerDetails
 import app.rift.messenger.security.TokenVault
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +39,7 @@ data class RiftUiState(
     val me: MessengerUser? = null,
     val conversations: List<Conversation> = emptyList(),
     val friends: List<MessengerUser> = emptyList(),
+    val stickers: List<MessengerSticker> = emptyList(),
     val myStickers: List<MessengerSticker> = emptyList(),
     val stickerCatalog: List<MessengerStickerPack> = emptyList(),
     val incomingRequests: List<MessengerUser> = emptyList(),
@@ -448,6 +450,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.loadStickerInventory().onSuccess { inventory ->
                 _state.value = _state.value.copy(
+                    stickers = inventory.all,
                     myStickers = inventory.mine,
                     stickerCatalog = inventory.catalog
                 )
@@ -475,6 +478,63 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
                 "[[sticker:${stickerId}]]",
                 _state.value.selectedChannelId
             ).onSuccess { refreshMessages() }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+            _state.value = _state.value.copy(busy = false)
+        }
+    }
+
+    fun pinMessage(messageId: String, pinned: Boolean) {
+        val conversation = _state.value.activeConversation ?: return
+        viewModelScope.launch {
+            repository.pin(conversation.id, messageId, pinned)
+                .onSuccess { refreshMessages() }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+        }
+    }
+
+    fun setPresence(status: String) {
+        viewModelScope.launch {
+            repository.setPresence(status)
+                .onSuccess {
+                    val me = _state.value.me
+                    _state.value = _state.value.copy(
+                        me = me?.copy(presenceStatus = status)
+                    )
+                }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+        }
+    }
+
+    fun createInvite(onCreated: (String) -> Unit) {
+        val conversation = _state.value.activeConversation ?: return
+        if (conversation.peer != null) return
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, error = null)
+            repository.createInvite(conversation.id)
+                .onSuccess { invite ->
+                    val value = invite.url?.takeIf { it.isNotBlank() } ?: invite.token
+                    if (value.isNotBlank()) onCreated(value)
+                    else _state.value = _state.value.copy(error = "Сервер не вернул ссылку приглашения.")
+                }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+            _state.value = _state.value.copy(busy = false)
+        }
+    }
+
+    fun joinInvite(token: String) {
+        val code = token.trim().substringAfterLast('/').substringBefore('?')
+        if (code.isBlank()) {
+            showError("Введи код или ссылку приглашения.")
+            return
+        }
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, error = null)
+            repository.joinInvite(code)
+                .onSuccess { conversation ->
+                    closeConversation()
+                    refreshAll()
+                    openConversation(conversation)
+                }
                 .onFailure { _state.value = _state.value.copy(error = it.message) }
             _state.value = _state.value.copy(busy = false)
         }

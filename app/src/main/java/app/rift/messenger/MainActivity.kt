@@ -102,8 +102,14 @@ import app.rift.messenger.auth.MicrosoftSignInManager
 import app.rift.messenger.data.Conversation
 import app.rift.messenger.data.MessengerMessage
 import app.rift.messenger.data.MessengerUser
+import app.rift.messenger.data.MessengerSticker
 import app.rift.messenger.data.Channel
 import coil3.compose.AsyncImage
+import com.airbnb.lottie.LottieComposition
+import com.airbnb.lottie.compose.LottieAnimation
+import com.airbnb.lottie.compose.LottieConstants
+import com.airbnb.lottie.compose.LottieCompositionSpec
+import com.airbnb.lottie.compose.rememberLottieComposition
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -181,7 +187,8 @@ private fun RiftApp(
                         viewModel.closeProfile()
                         viewModel.openDirectMessage(state.profile)
                     },
-                    onSignOut = viewModel::signOut
+                    onSignOut = viewModel::signOut,
+                onSetPresence = viewModel::setPresence
                 )
                 state.activeConversation != null -> ChatScreen(
                     state = state,
@@ -412,7 +419,8 @@ private fun ScaffoldHome(
                     )
                     RiftTab.SERVERS -> ServersScreen(
                         state = state,
-                        onOpen = viewModel::openConversation
+                        onOpen = viewModel::openConversation,
+                        onJoinInvite = viewModel::joinInvite
                     )
                     RiftTab.PROFILE -> EmptyPanel(
                         title = "Профиль",
@@ -429,7 +437,8 @@ private fun HomeHeader(
     title: String,
     user: MessengerUser?,
     onRefresh: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onSetPresence: (String) -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     Row(
@@ -457,8 +466,41 @@ private fun HomeHeader(
                 RiftAvatar(url = user?.avatarUrl ?: user?.skinUrl, label = user?.username ?: "R", size = 34.dp)
             }
             DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }, modifier = Modifier.background(RiftPanel)) {
+                Text(
+                    "СТАТУС ПРИСУТСТВИЯ",
+                    color = RiftMuted,
+                    fontSize = 9.sp,
+                    letterSpacing = 1.sp,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                )
+                listOf(
+                    "online" to "В сети",
+                    "busy" to "Занят",
+                    "dnd" to "Не беспокоить",
+                    "offline" to "Не в сети"
+                ).forEach { (value, label) ->
+                    DropdownMenuItem(
+                        text = { Text(label, color = if (user?.presenceStatus == value) RiftRed else RiftText) },
+                        leadingIcon = {
+                            Box(
+                                Modifier.size(8.dp).clip(CircleShape).background(
+                                    when (value) {
+                                        "online" -> RiftOnline
+                                        "busy" -> Color(0xFFE6B64C)
+                                        "dnd" -> RiftRed
+                                        else -> RiftMuted
+                                    }
+                                )
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onSetPresence(value)
+                        }
+                    )
+                }
                 DropdownMenuItem(
-                    text = { Text("Выйти из аккаунта", color = RiftText) },
+                    text = { Text("Выйти из аккаунта", color = RiftRed) },
                     leadingIcon = { RiftSvgIcon(R.raw.upstream_delete, null, 17.dp) },
                     onClick = {
                         menuExpanded = false
@@ -767,24 +809,85 @@ private fun FriendRequestRow(
 @Composable
 private fun ServersScreen(
     state: RiftUiState,
-    onOpen: (Conversation) -> Unit
+    onOpen: (Conversation) -> Unit,
+    onJoinInvite: (String) -> Unit
 ) {
+    var joinDialog by remember { mutableStateOf(false) }
+    var inviteInput by remember { mutableStateOf("") }
     val servers = state.conversations.filter { it.type != "dm" && it.peer == null }
         .filter { (it.title ?: "").contains(state.search, ignoreCase = true) }
-    if (servers.isEmpty()) {
-        EmptyPanel(
-            title = "Сообщества",
-            subtitle = if (state.loading) "Загружаем сообщества…" else "Серверы и группы, доступные аккаунту, появятся здесь."
-        )
-    } else {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 18.dp)
+
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            items(servers, key = { it.id }) { server ->
-                ConversationRow(conversation = server, onClick = { onOpen(server) })
+            Text("СООБЩЕСТВА", color = RiftMuted, fontSize = 10.sp, letterSpacing = 1.1.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.weight(1f))
+            Button(
+                onClick = { joinDialog = true },
+                shape = RoundedCornerShape(11.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = RiftRed),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 7.dp)
+            ) {
+                RiftSvgIcon(R.raw.upstream_join_server, null, 15.dp)
+                Spacer(Modifier.width(6.dp))
+                Text("По приглашению", color = Color.White, fontSize = 11.sp)
             }
         }
+        if (servers.isEmpty()) {
+            EmptyPanel(
+                title = "Сообщества",
+                subtitle = if (state.loading) "Загружаем сообщества…" else "Серверы и группы, доступные аккаунту, появятся здесь."
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 18.dp)
+            ) {
+                items(servers, key = { it.id }) { server ->
+                    ConversationRow(conversation = server, onClick = { onOpen(server) })
+                }
+            }
+        }
+    }
+
+    if (joinDialog) {
+        AlertDialog(
+            onDismissRequest = { joinDialog = false },
+            title = { Text("Присоединиться к серверу", color = RiftText) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Вставь ссылку или код приглашения MC-Messenger.", color = RiftMuted, fontSize = 12.sp)
+                    OutlinedTextField(
+                        value = inviteInput,
+                        onValueChange = { inviteInput = it },
+                        singleLine = true,
+                        placeholder = { Text("https://… или код", color = RiftMuted) },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = RiftText,
+                            unfocusedTextColor = RiftText,
+                            focusedBorderColor = RiftRed,
+                            unfocusedBorderColor = RiftBorder
+                        )
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = inviteInput.isNotBlank() && !state.busy,
+                    onClick = {
+                        onJoinInvite(inviteInput)
+                        inviteInput = ""
+                        joinDialog = false
+                    }
+                ) { Text("Присоединиться", color = RiftRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { joinDialog = false }) { Text("Отмена", color = RiftMuted) }
+            },
+            containerColor = RiftPanel
+        )
     }
 }
 
@@ -877,6 +980,8 @@ private fun ChatScreen(
     var callInfo by remember { mutableStateOf(false) }
     var showChannels by remember { mutableStateOf(false) }
     var showMembers by remember { mutableStateOf(false) }
+    var inviteValue by remember { mutableStateOf<String?>(null) }
+    val clipboard = LocalClipboardManager.current
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(viewModel::sendAttachment)
@@ -923,6 +1028,12 @@ private fun ChatScreen(
                 RiftSvgIcon(R.raw.upstream_show_users, "Профиль", 18.dp)
             }
             if (state.serverDetails != null) {
+                IconButton(
+                    onClick = { viewModel.createInvite { inviteValue = it } },
+                    enabled = !state.busy
+                ) {
+                    RiftSvgIcon(R.raw.upstream_invite, "Пригласить", 18.dp)
+                }
                 IconButton(onClick = { showChannels = true }) {
                     RiftSvgIcon(R.raw.upstream_topic, "Каналы", 18.dp)
                 }
@@ -955,7 +1066,9 @@ private fun ChatScreen(
                         message = message,
                         isOwn = message.senderId != null && message.senderId == state.me?.id,
                         isFavorite = state.favorites.contains(conversation.id + ":" + message.id),
+                        stickers = state.stickers,
                         onFavorite = { viewModel.toggleFavorite(conversation.id + ":" + message.id) },
+                        onPin = { viewModel.pinMessage(message.id, it) },
                         onDeleteForMe = { viewModel.deleteForMe(message.id) },
                         onDeleteForEveryone = { viewModel.deleteForEveryone(message.id) },
                         onPin = { viewModel.pinMessage(message.id, it) },
@@ -1161,6 +1274,29 @@ private fun ChatScreen(
         }
     }
 
+    if (inviteValue != null) {
+        AlertDialog(
+            onDismissRequest = { inviteValue = null },
+            title = { Text("Приглашение создано", color = RiftText) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Ссылка или код для приглашения на сервер:", color = RiftMuted, fontSize = 12.sp)
+                    Text(inviteValue.orEmpty(), color = RiftText, fontSize = 13.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(inviteValue.orEmpty()))
+                    inviteValue = null
+                }) { Text("Копировать", color = RiftRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { inviteValue = null }) { Text("Закрыть", color = RiftMuted) }
+            },
+            containerColor = RiftPanel
+        )
+    }
+
     if (stickerCatalogExpanded) {
         AlertDialog(
             onDismissRequest = { stickerCatalogExpanded = false },
@@ -1233,6 +1369,7 @@ private fun MessageRow(
     message: MessengerMessage,
     isOwn: Boolean,
     isFavorite: Boolean,
+    stickers: List<MessengerSticker>,
     onFavorite: () -> Unit,
     onDeleteForMe: () -> Unit,
     onDeleteForEveryone: () -> Unit,
@@ -1246,6 +1383,9 @@ private fun MessageRow(
     var editDialog by remember { mutableStateOf(false) }
     var editText by remember(message.id) { mutableStateOf(message.body.orEmpty()) }
     val clipboard = LocalClipboardManager.current
+    val stickerId = Regex("^\\[\\[sticker:(\\d+)]]$").matchEntire(message.body.orEmpty())
+        ?.groupValues?.getOrNull(1)?.toIntOrNull()
+    val sticker = stickerId?.let { id -> stickers.firstOrNull { it.id == id } }
     val time = message.createdAt?.let {
         runCatching { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(it)) }.getOrNull()
     }.orEmpty()
@@ -1287,6 +1427,22 @@ private fun MessageRow(
 
         if (message.deleted) {
             Text("Сообщение удалено", color = RiftMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+        } else if (sticker != null) {
+            if (sticker.kind == "lottie") {
+                val composition by rememberLottieComposition(LottieCompositionSpec.Url(sticker.url))
+                LottieAnimation(
+                    composition = composition,
+                    iterations = LottieConstants.IterateForever,
+                    modifier = Modifier.padding(top = 6.dp).size(148.dp)
+                )
+            } else {
+                AsyncImage(
+                    model = sticker.url,
+                    contentDescription = sticker.emoji.ifBlank { "Стикер" },
+                    modifier = Modifier.padding(top = 6.dp).size(148.dp),
+                    contentScale = ContentScale.Fit
+                )
+            }
         } else if (!message.body.isNullOrBlank()) {
             Text(
                 message.body.orEmpty(),
