@@ -22,6 +22,27 @@ android {
         buildConfigField("String", "MESSENGER_API_BASE", "\"https://uprojects.site/client/\"")
     }
 
+    // Release key comes from CI secrets. Without it the APK is signed with the
+    // debug key: installable, but not suitable for publishing.
+    val keystorePath = System.getenv("RIFT_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
+    signingConfigs {
+        if (keystorePath != null) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("RIFT_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("RIFT_KEY_ALIAS")
+                keyPassword = System.getenv("RIFT_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName(if (keystorePath != null) "release" else "debug")
+        }
+    }
+
     buildFeatures {
         compose = true
         buildConfig = true

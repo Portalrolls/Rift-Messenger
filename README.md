@@ -5,7 +5,7 @@ Native Android companion for MC-Messenger. Rift Messenger is a mobile-first comm
 ## Implemented Android features
 
 - Native Jetpack Compose mobile UI with the Rift charcoal/red theme and original upstream SVG action icons.
-- Microsoft public-client sign-in via MSAL, then Microsoft → Xbox Live → XSTS → Minecraft Services authentication.
+- Microsoft public-client sign-in with PKCE, then Microsoft → Xbox Live → XSTS → Minecraft Services authentication.
 - Per-user MC-Messenger session exchange and encrypted Android Keystore-backed token storage.
 - Direct messages, conversation lists, friends, incoming/outgoing friend requests, presence status and profiles.
 - Message history, reply, edit, reactions, pin/unpin, local favourites, local "delete for me", copy text/ID, forward to a friend and report with a reason.
@@ -21,28 +21,19 @@ Native Android companion for MC-Messenger. Rift Messenger is a mobile-first comm
 
 Production API base: `https://uprojects.site/client`. Messenger routes are under `/api/messenger`. Authenticated REST requests use a per-user Messenger session in the Authorization header; no shared desktop Bearer token is embedded in the APK.
 
-## Microsoft app registration setup
+## Microsoft sign-in
 
-Rift must use its own Microsoft public-client application registration. Do not copy a desktop client's credential or ship any user access token in the APK.
-
-1. Register an Android app for **personal Microsoft accounts** in Microsoft Entra.
-2. Add the Android platform using package name `app.rift.messenger`.
-3. Generate the signing hash for the debug key and register `msauth://app.rift.messenger/<SIGNATURE_HASH>` as its redirect URI.
-4. Put the public Application (client) ID and redirect URI in `app/src/main/res/raw/msal_config.json`.
-5. Replace `REPLACE_WITH_SIGNATURE_HASH` in `AndroidManifest.xml` with the same signing hash.
-6. Enable public-client authentication. No client secret belongs in the Android app.
-
-**The repository deliberately contains placeholders for the Client ID and signature hash.** Until the owner registers the app and fills those two values, Microsoft sign-in cannot complete.
+Rift uses the native authorization code + PKCE flow with a loopback redirect, then Xbox Live, XSTS and Minecraft Services. The client ID (`app/build.gradle.kts`) is Prism Launcher's public one, so Microsoft's consent screen shows Prism Launcher. Prism asks forks and other apps to register their own ID; replace it before wider distribution. The Minecraft access token is sent to the MC-Messenger server to create a session.
 
 ## Build
 
-Open the project in Android Studio with JDK 17 and Android SDK 37, sync Gradle 9.3.1 / Android Gradle Plugin 9.1.1, complete the MSAL registration steps above, then run the `app` configuration.
+JDK 17, Android SDK 37, Gradle 9.3.1. GitHub Actions uploads `rift-messenger-release` and `rift-messenger-debug` artifacts on pushes and pull requests to `main`.
 
-GitHub Actions builds a debug APK and uploads it as the `rift-messenger-debug` workflow artifact on each push to `main`.
+For a stable release signature, add the repository secrets `RIFT_KEYSTORE_BASE64`, `RIFT_KEYSTORE_PASSWORD`, `RIFT_KEY_ALIAS` and `RIFT_KEY_PASSWORD`. Without them the release APK is signed with a temporary debug key.
 
 ## Known integration boundary
 
-The Android app contains the client flows and upstream API calls, but final production validation still requires a registered Microsoft app, real MC-Messenger test accounts, API permission checks, and tests on physical Android devices. Background push notifications and background/lock-screen call presentation are not part of this debug milestone.
+The Android app contains the client flows and upstream API calls, but final production validation still requires a registered Microsoft app, real MC-Messenger test accounts, API permission checks, and tests on physical Android devices. Background push notifications and background/lock-screen call presentation are not part of this version.
 
 ## Attribution
 
