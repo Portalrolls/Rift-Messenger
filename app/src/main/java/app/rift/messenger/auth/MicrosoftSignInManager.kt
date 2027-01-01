@@ -1,5 +1,7 @@
 package app.rift.messenger.auth
 
+import app.rift.messenger.R
+
 import android.app.Activity
 import android.content.Context
 import com.microsoft.identity.client.AcquireTokenParameters
