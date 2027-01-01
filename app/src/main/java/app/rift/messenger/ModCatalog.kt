@@ -25,6 +25,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
@@ -436,29 +437,30 @@ private fun CatalogCard(
         }
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("↓ ${humanCount(hit.downloads)}", color = RiftMuted, fontSize = 12.sp)
-            Text("♥ ${humanCount(hit.follows)}", color = RiftMuted, fontSize = 12.sp)
-            if (hit.dateModified > 0) Text("↻ ${relativeDays(hit.dateModified)}", color = RiftMuted, fontSize = 12.sp)
+            Stat("catalog/stat_downloads.svg", humanCount(hit.downloads), "Скачивания")
+            Stat("catalog/stat_follows.svg", humanCount(hit.follows), "Нравится")
+            if (hit.dateModified > 0) Stat("catalog/stat_updated.svg", relativeDays(hit.dateModified), "Обновлён")
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            CatalogPill("Подробнее", "icons/lock.svg") { onDetails() }
+            CatalogPill("Подробнее", "icons/About.svg") { onDetails() }
             CatalogPill("Спросить у Агента", "tabs/ai.svg") { onAskAgent() }
             Spacer(Modifier.weight(1f))
-            CatalogPill(if (downloading) "…" else "Скачать", "newchatV2/addFile.svg", filled = true) { onDownload() }
+            CatalogPill(if (downloading) "…" else "Скачать", "icons/import.svg", filled = true) { onDownload() }
         }
     }
 }
 
+/** Знак платформы: официальные логотипы Modrinth и CurseForge без перекраски. */
 @Composable
 internal fun SourceBadge(hit: CatalogHit, large: Boolean = false) {
-    Row(Modifier.clip(RoundedCornerShape(6.dp)).background(if (hit.isCf) CF_ORANGE else MR_GREEN).padding(horizontal = if (large) 9.dp else 6.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Text(if (hit.isCf) "CF" else "MR", color = Color.White, fontSize = if (large) 11.sp else 9.sp, fontWeight = FontWeight.Bold)
-        if (large) {
-            Spacer(Modifier.width(5.dp))
-            Text(if (hit.isCf) "CurseForge" else "Modrinth", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-        }
+    Row(Modifier.clip(RoundedCornerShape(6.dp)).background(RiftPanelSoft)
+        .border(1.dp, RiftBorder, RoundedCornerShape(6.dp))
+        .padding(horizontal = if (large) 8.dp else 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        McIcon(if (hit.isCf) "catalog/curseforge.svg" else "catalog/modrinth.png", if (large) 15.dp else 12.dp, tint = null)
+        Spacer(Modifier.width(5.dp))
+        Text(if (hit.isCf) "CurseForge" else "Modrinth", color = RiftMuted,
+            fontSize = if (large) 11.sp else 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 
