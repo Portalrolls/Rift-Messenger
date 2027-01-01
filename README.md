@@ -14,6 +14,10 @@ Native Android companion for MC-Messenger. Rift Messenger is a mobile-first comm
 - Server/group channel lists, categories, channel creation, server invites and join-by-invite.
 - Member list, role list, role creation/deletion, permission checkboxes and role assignment.
 - Member moderation actions: kick, ban and timed mute. The upstream server remains authoritative for permissions.
+- Built-in mod catalog: search across Modrinth and CurseForge (single source toggle, no duplicates), mods/modpacks/shaders/resource packs/plugins, project pages with description, versions and gallery, and .jar downloads to the device Downloads folder.
+- Pixi agent with server tool calling (web search, page reading, GitHub, messenger actions) and colored action steps.
+- Screen sharing in voice channels and direct calls (720p/30 without Prime, 1080p/60 with Prime).
+- Per-category notification settings, background sync service and unread "New" markers in chats.
 - Server-Sent Events for live messages, presence and voice signalling.
 - Native WebRTC audio-only direct calls and mesh voice rooms, including ICE exchange, incoming-call permission, mute, speaker routing and hangup.
 

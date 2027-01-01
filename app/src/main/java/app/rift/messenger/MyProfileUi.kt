@@ -199,6 +199,7 @@ internal fun AppSettingsScreen(state: RiftUiState, viewModel: RiftViewModel, onB
 }
 
 /** Шестерёнка «Уведомлений»: включать категории по отдельности, как в настройках MC-Messenger. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun NotificationCategoriesSheet(onDismiss: () -> Unit) {
     androidx.compose.material3.ModalBottomSheet(
