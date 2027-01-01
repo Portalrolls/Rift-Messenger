@@ -19,8 +19,12 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
 data class Badge(val id: String, val label: String, val asset: String, val kind: String) {
-    /** Путь для Coil: file:///android_asset/mc/badges/... */
-    val assetUrl: String get() = if (asset.startsWith("http")) asset else mcAsset(asset.removePrefix("assets/"))
+    /** Путь для Coil: встроенные assets/... или своя картинка сервера (/client/... или https). */
+    val assetUrl: String get() = when {
+        asset.startsWith("http") || asset.startsWith("data:") -> asset
+        asset.startsWith("assets/") -> mcAsset(asset.removePrefix("assets/"))
+        else -> resolveMessengerAssetUrl(asset)
+    }
 }
 
 data class GuildTag(
@@ -103,7 +107,7 @@ object Social {
                 val o = item.asJsonObject
                 val id = o.str("id") ?: return@mapNotNull null
                 val known = catalog[id]
-                Badge(id, o.str("label") ?: known?.label ?: id, o.str("asset") ?: known?.asset.orEmpty(), o.str("kind") ?: known?.kind ?: "user")
+                Badge(id, o.str("label", "name") ?: known?.label ?: id, o.str("asset", "iconUrl", "url") ?: known?.asset.orEmpty(), o.str("kind") ?: known?.kind ?: "user")
             }
             else -> null
         }
@@ -150,7 +154,15 @@ object Social {
         val links = o.get("links").obj()?.entrySet()?.mapNotNull { (k, v) ->
             if (v.isJsonPrimitive && v.asString.isNotBlank()) k to v.asString else null
         }?.toMap().orEmpty()
-        return UserSocial(id, badges(o.get("badges")), o.str("subscription"), tag(o.get("guildTag")),
+        val sub = o.str("subscription")
+        val subBadge = when {
+            sub == null -> null
+            Regex("creator", RegexOption.IGNORE_CASE).containsMatchIn(sub) -> catalog["uc_prime_creators"]
+            Regex("prime", RegexOption.IGNORE_CASE).containsMatchIn(sub) -> catalog["uc_prime"]
+            else -> null
+        }
+        val all = (badges(o.get("badges")) + listOfNotNull(subBadge)).filter { it.id != "uc_founder" }.distinctBy { it.id }
+        return UserSocial(id, all, sub, tag(o.get("guildTag")),
             o.str("bannerUrl", "banner_url"), o.str("bio"), links)
     }
 
@@ -165,7 +177,25 @@ object Social {
         }.getOrNull()
     }
 
+    private var remoteCatalog = false
+
+    /** Каталог значков сайта (/social/catalog): свои значки серверов приходят только отсюда. */
+    suspend fun loadCatalog() {
+        if (remoteCatalog) return
+        val root = get("/social/catalog").obj() ?: return
+        val list = (root.get("data").obj() ?: root).get("badges").arr() ?: return
+        val extra = list.mapNotNull { e ->
+            val o = e.obj() ?: return@mapNotNull null
+            val id = o.str("id") ?: return@mapNotNull null
+            val asset = o.str("asset", "iconUrl", "url", "icon") ?: catalog[id]?.asset ?: return@mapNotNull null
+            Badge(id, o.str("label", "name") ?: catalog[id]?.label ?: id, asset, o.str("kind") ?: catalog[id]?.kind ?: "user")
+        }
+        catalog = catalog + extra.associateBy { it.id }
+        remoteCatalog = true
+    }
+
     suspend fun refreshSnapshot() {
+        runCatching { loadCatalog() }
         val root = get("/social/snapshot").obj() ?: return
         root.get("servers").arr()?.mapNotNull { server(it) }?.let { list ->
             _servers.value = _servers.value + list.associateBy { it.id }

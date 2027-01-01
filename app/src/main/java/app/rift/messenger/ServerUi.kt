@@ -74,11 +74,9 @@ internal fun ServerPanel(
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x99000000), Color.Transparent, Color(0x66000000)))))
             }
             Row(Modifier.fillMaxWidth().align(Alignment.TopStart).clickable { serverMenu = true }.padding(horizontal = 12.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (conversation.isProject || social?.badges?.isNotEmpty() == true) { VerifiedMark(16.dp); Spacer(Modifier.width(6.dp)) }
+                if (conversation.isProject || social?.badges?.isNotEmpty() == true) { VerifiedMark(16.dp, channel = true); Spacer(Modifier.width(6.dp)) }
                 Text(conversation.title ?: social?.name ?: "Сервер", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                Spacer(Modifier.width(4.dp))
-                Text("⌄", color = Color.White, fontSize = 16.sp)
                 Spacer(Modifier.weight(1f))
                 McIcon("newchatV2/addUserToGroup.svg", 18.dp, tint = Color.White, description = "Пригласить",
                     modifier = Modifier.clickable { viewModel.createInvite { inviteLink = it } })

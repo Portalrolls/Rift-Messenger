@@ -48,15 +48,7 @@ private fun Banner(user: MessengerUser, social: UserSocial?, height: androidx.co
 
 @Composable
 private fun BadgeRow(social: UserSocial?) {
-    val badges = social?.badges.orEmpty()
-    if (badges.isEmpty()) return
-    Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        badges.forEach { b ->
-            Box(Modifier.size(30.dp).clip(RoundedCornerShape(7.dp)).background(RiftPanelRaised).padding(5.dp), contentAlignment = Alignment.Center) {
-                AsyncImage(b.assetUrl, b.label, Modifier.fillMaxSize())
-            }
-        }
-    }
+    BadgeStrip(social?.badges.orEmpty(), Modifier.padding(top = 8.dp))
 }
 
 /** Всплывающая карточка профиля (клик по нику/лицу). */

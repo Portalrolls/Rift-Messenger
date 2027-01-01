@@ -42,6 +42,7 @@ internal fun HomeScreen(
     onShowMembers: () -> Unit,
     onOpenAgent: () -> Unit,
     onOpenNews: () -> Unit = {},
+    onOpenSkins: () -> Unit = {},
 ) {
     val active = state.activeConversation?.takeIf { it.isServer }
     var createDialog by remember { mutableStateOf(false) }
@@ -65,6 +66,7 @@ internal fun HomeScreen(
             onJoin = { joinDialog = true },
             onCreate = { createDialog = true },
             onNews = onOpenNews,
+            onSkins = onOpenSkins,
         )
         Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(topStart = 12.dp)).background(RiftPanel)) {
             if (active != null) ServerPanel(state, viewModel, onOpenChannel = onOpenChannel, onShowMembers = onShowMembers, modifier = Modifier.fillMaxSize())
@@ -95,6 +97,7 @@ private fun ServerRail(
     onJoin: () -> Unit,
     onCreate: () -> Unit,
     onNews: () -> Unit,
+    onSkins: () -> Unit = {},
 ) {
     val servers = state.conversations.filter { it.isServer }
     val social by Social.servers.collectAsState()
@@ -126,8 +129,15 @@ private fun ServerRail(
             }
         }
         RailItem(selected = false, onClick = onCreate) {
-            Box(Modifier.fillMaxSize().background(RiftPanelRaised), contentAlignment = Alignment.Center) {
-                McIcon("newchatV2/new-server.svg", 22.dp, tint = RiftOnline, description = "Создать сервер")
+            // Как в клиенте: зелёная обводка, внутри белый круг и зелёный «+».
+            Box(Modifier.fillMaxSize().background(RiftPanelRaised).border(2.dp, RiftOnline, CircleShape), contentAlignment = Alignment.Center) {
+                androidx.compose.foundation.Canvas(Modifier.size(24.dp)) {
+                    drawCircle(Color.White)
+                    val w = size.width
+                    val stroke = w * 0.1f
+                    drawLine(RiftOnline, androidx.compose.ui.geometry.Offset(w / 2, w * 0.22f), androidx.compose.ui.geometry.Offset(w / 2, w * 0.78f), stroke, androidx.compose.ui.graphics.StrokeCap.Round)
+                    drawLine(RiftOnline, androidx.compose.ui.geometry.Offset(w * 0.22f, w / 2), androidx.compose.ui.geometry.Offset(w * 0.78f, w / 2), stroke, androidx.compose.ui.graphics.StrokeCap.Round)
+                }
             }
         }
         RailItem(selected = discoverSelected, onClick = onDiscover) {
@@ -136,6 +146,11 @@ private fun ServerRail(
             }
         }
         HorizontalDivider(Modifier.width(30.dp).padding(vertical = 6.dp), color = RiftPanelRaised, thickness = 2.dp)
+        RailItem(selected = false, onClick = onSkins) {
+            Box(Modifier.fillMaxSize().background(RiftPanelRaised), contentAlignment = Alignment.Center) {
+                McIcon("tabs/skins.svg", 22.dp, tint = RiftText, description = "Скины")
+            }
+        }
         RailItem(selected = false, onClick = onNews) {
             Box(Modifier.fillMaxSize().background(RiftPanelRaised), contentAlignment = Alignment.Center) {
                 McIcon("tabs/news.svg", 22.dp, tint = RiftText, description = "Новости")
@@ -155,7 +170,7 @@ private fun RailItem(selected: Boolean, badge: Int = 0, dot: Boolean = false, on
     val pill by animateDpAsState(if (selected) 36.dp else if (dot) 8.dp else 0.dp, tween(if (RiftPrefs.animations) 160 else 0), label = "p")
     Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
         Box(Modifier.align(Alignment.CenterStart).width(4.dp).height(pill).clip(RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp)).background(RiftText))
-        Box(Modifier.size(46.dp).clip(RoundedCornerShape(radius)).clickable(onClick = onClick)) { content() }
+        Box(Modifier.size(46.dp).clip(RoundedCornerShape(radius)).clickable { Sounds.tap(); onClick() }) { content() }
         if (badge > 0) Box(
             Modifier.align(Alignment.BottomEnd).padding(end = 8.dp).border(3.dp, RiftBg, CircleShape).clip(CircleShape).background(RiftDnd)
                 .padding(horizontal = 5.dp, vertical = 1.dp)
@@ -413,7 +428,7 @@ private fun DiscoverPage(state: RiftUiState, viewModel: RiftViewModel, onOpen: (
                             ImageAvatar(resolveMessengerAssetUrl(s.avatarUrl), s.name ?: "", 42.dp)
                         }
                         Row(Modifier.offset(y = (-14).dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (s.badges.isNotEmpty()) { VerifiedMark(15.dp); Spacer(Modifier.width(5.dp)) }
+                            if (s.badges.isNotEmpty()) { VerifiedMark(15.dp, channel = true); Spacer(Modifier.width(5.dp)) }
                             Text(s.name ?: "Сервер", color = RiftText, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                         }
                         if (!s.description.isNullOrBlank()) Text(s.description, color = RiftMuted, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.offset(y = (-10).dp))
@@ -450,13 +465,15 @@ internal fun UserBar(state: RiftUiState, viewModel: RiftViewModel, onOpenProfile
                 Text(if (invisible) "Невидимый" else presenceLabel(me), color = RiftMuted, fontSize = 11.sp, maxLines = 1)
             }
         }
-        IconButton(onClick = { if (inVoice) viewModel.toggleVoiceMute() }, modifier = Modifier.size(36.dp)) {
-            McIcon(if (inVoice && state.voice.muted) "icons/chats/voiceBar/mic_muted.svg" else "icons/chats/voiceBar/mic.svg", 18.dp,
-                tint = if (inVoice && state.voice.muted) RiftDnd else RiftMuted, description = "Микрофон")
+        // Работают всегда: в звонке сразу, вне звонка — применятся при входе в голосовой.
+        val micOff = state.voice.muted || state.voice.deafened
+        IconButton(onClick = { Sounds.tap(); viewModel.toggleVoiceMute() }, modifier = Modifier.size(36.dp)) {
+            McIcon(if (micOff) "icons/chats/voiceBar/mic_muted.svg" else "icons/chats/voiceBar/mic.svg", 18.dp,
+                tint = if (micOff) RiftDnd else if (inVoice) RiftText else RiftMuted, description = if (micOff) "Включить микрофон" else "Выключить микрофон")
         }
-        IconButton(onClick = { if (inVoice) viewModel.toggleVoiceSpeaker() }, modifier = Modifier.size(36.dp)) {
-            McIcon(if (inVoice && !state.voice.speakerphone) "icons/chats/voiceBar/sound_muted.svg" else "icons/chats/voiceBar/sound.svg", 18.dp,
-                tint = RiftMuted, description = "Звук")
+        IconButton(onClick = { Sounds.tap(); viewModel.toggleVoiceDeafen() }, modifier = Modifier.size(36.dp)) {
+            McIcon(if (state.voice.deafened) "icons/chats/voiceBar/sound_muted.svg" else "icons/chats/voiceBar/sound.svg", 18.dp,
+                tint = if (state.voice.deafened) RiftDnd else if (inVoice) RiftText else RiftMuted, description = if (state.voice.deafened) "Включить звук" else "Заглушить звук")
         }
         IconButton(onClick = onSettings, modifier = Modifier.size(36.dp)) {
             McIcon("icons/chats/groupControls/settings.svg", 18.dp, tint = RiftMuted, description = "Настройки")

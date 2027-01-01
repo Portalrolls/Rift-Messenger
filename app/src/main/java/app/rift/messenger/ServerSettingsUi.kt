@@ -217,20 +217,30 @@ internal fun ToggleRow(title: String, subtitle: String?, checked: Boolean, enabl
     }
 }
 
+/** Выбор из списка: на телефоне открывается отдельным листом снизу, а не поверх соседних полей. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SelectField(options: List<Pair<String, String>>, value: String, onChange: (String) -> Unit, enabled: Boolean = true) {
+internal fun SelectField(options: List<Pair<String, String>>, value: String, onChange: (String) -> Unit, enabled: Boolean = true, title: String? = null) {
     var open by remember { mutableStateOf(false) }
-    Box {
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(RiftPanel).border(1.dp, RiftBorder, RoundedCornerShape(8.dp))
-            .clickable(enabled = enabled) { open = true }.padding(horizontal = 12.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(options.firstOrNull { it.first == value }?.second ?: options.firstOrNull()?.second.orEmpty(), color = RiftText, fontSize = 14.sp,
-                modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("⌄", color = RiftMuted, fontSize = 14.sp)
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = RiftPanelRaised) {
-            options.forEach { (k, label) ->
-                DropdownMenuItem(text = { Text(label, color = if (k == value) RiftText else RiftMuted, fontSize = 14.sp) },
-                    onClick = { open = false; onChange(k) })
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(RiftPanel).border(1.dp, if (open) RiftRed else RiftBorder, RoundedCornerShape(8.dp))
+        .clickable(enabled = enabled) { open = true }.padding(horizontal = 12.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(options.firstOrNull { it.first == value }?.second ?: options.firstOrNull()?.second.orEmpty(), color = RiftText, fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(if (open) "˄" else "˅", color = RiftMuted, fontSize = 13.sp)
+    }
+    if (open) ModalBottomSheet(onDismissRequest = { open = false }, containerColor = RiftPanel, dragHandle = null,
+        contentWindowInsets = { WindowInsets.navigationBars }) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+            if (title != null) Text(title, color = RiftText, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp))
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                options.forEach { (k, label) ->
+                    val on = k == value
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp).clip(RoundedCornerShape(8.dp)).background(if (on) RiftPanelRaised else Color.Transparent)
+                        .clickable { open = false; onChange(k) }.padding(horizontal = 12.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, color = if (on) RiftRed else RiftText, fontSize = 14.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.weight(1f))
+                        if (on) Text("✓", color = RiftRed, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
             }
         }
     }

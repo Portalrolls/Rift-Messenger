@@ -8,6 +8,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -184,7 +185,9 @@ internal fun ImageAvatar(url: String?, label: String, size: Dp, modifier: Modifi
 }
 
 @Composable
-internal fun VerifiedMark(size: Dp = 14.dp) = McIcon("icons/verify.svg", size, description = "Подтверждён")
+internal fun VerifiedMark(size: Dp = 14.dp, channel: Boolean = false) =
+    // Синяя — подтверждённый игрок, зелёная — подтверждённый канал или сервер (как в MC-Messenger).
+    McIcon(if (channel) "icons/verify_green.svg" else "icons/verify.svg", size, description = if (channel) "Подтверждённый канал" else "Подтверждён")
 
 @Composable
 internal fun BotChip() {
@@ -330,7 +333,7 @@ internal fun RiftSearchBox(value: String, onChange: (String) -> Unit, placeholde
 internal fun PillButton(text: String, modifier: Modifier = Modifier, primary: Boolean = false, danger: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     val bg = when { !enabled -> RiftPanelRaised.copy(alpha = 0.5f); primary -> RiftRed; danger -> RiftDnd; else -> RiftPanelRaised }
     Box(
-        modifier.clip(RoundedCornerShape(8.dp)).background(bg).clickable(enabled = enabled, onClick = onClick)
+        modifier.clip(RoundedCornerShape(8.dp)).background(bg).clickable(enabled = enabled) { Sounds.tap(); onClick() }
             .padding(horizontal = 14.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) { Text(text, color = if (enabled) Color.White else RiftMuted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
@@ -389,4 +392,60 @@ internal fun formatDay(ms: Long): String =
 internal fun parseColor(hex: String?, fallback: Color = RiftText): Color {
     val h = hex?.trim()?.removePrefix("#") ?: return fallback
     return runCatching { Color(0xFF000000 or h.take(6).toLong(16)) }.getOrDefault(fallback)
+}
+
+
+// ===== Значки: нажимаются и показывают описание (badgeCardInfo в social.ts) =====
+
+private val BADGE_COPY = mapOf(
+    "uc_admin" to ("Администратор" to "Является управляющим лицом платформы. Контролирует всю работу и порядок.\n\nПросто так администратором не стать: этот значок есть только у руководства проекта."),
+    "uc_developer" to ("Разработчик" to "Создаёт этот проект и следит за исправлением всех багов.\n\nЕсть только у разработчиков проекта Undefined Client. Просто так не получить."),
+    "uc_youtuber" to ("Ютубер" to "Медиа-лицо и блогер, создающий контент для большой аудитории. Важная и почитаемая персона в нашем проекте.\n\nСледите за ним, может вы попадёте в кадр."),
+    "uc_prime" to ("Подписчик Prime" to "Является держателем подписки Prime, дающей множество функций Prime в Undefined Client."),
+    "uc_prime_creators" to ("Подписчик Prime for Creators" to "Является держателем подписки Prime для креаторов, дающей множество функций Prime в Undefined Client."),
+    "uc_undefined_team" to ("Undefined Team" to "Значок команды проекта Undefined Client.\n\nЕсть только у участников команды. Просто так не получить."),
+)
+
+@Composable
+internal fun BadgeStrip(badges: List<app.rift.messenger.data.Badge>, modifier: Modifier = Modifier, size: Dp = 30.dp) {
+    if (badges.isEmpty()) return
+    var open by remember { mutableStateOf<app.rift.messenger.data.Badge?>(null) }
+    Row(modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        badges.forEach { b ->
+            Box(Modifier.size(size).clip(RoundedCornerShape(7.dp)).background(RiftPanelRaised).clickable { Sounds.tap(); open = b }.padding(5.dp),
+                contentAlignment = Alignment.Center) {
+                AsyncImage(b.assetUrl, b.label, Modifier.fillMaxSize())
+            }
+        }
+    }
+    open?.let { b -> BadgeInfoDialog(b) { open = null } }
+}
+
+@Composable
+internal fun BadgeInfoDialog(badge: app.rift.messenger.data.Badge, onDismiss: () -> Unit) {
+    val copy = BADGE_COPY[badge.id]
+    val title = copy?.first ?: badge.label.ifBlank { "Значок" }
+    val text = copy?.second ?: if (badge.kind == "server") "Значок сервера «${badge.label}». Выдаётся командой проекта."
+        else "Значок «${badge.label.ifBlank { "без названия" }}»."
+    val prime = badge.id == "uc_prime" || badge.id == "uc_prime_creators"
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(RiftPanel).border(1.dp, RiftBorder, RoundedCornerShape(16.dp)).padding(18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.size(64.dp).clip(RoundedCornerShape(14.dp)).background(RiftPanelRaised).padding(10.dp), contentAlignment = Alignment.Center) {
+                AsyncImage(badge.assetUrl, title, Modifier.fillMaxSize())
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(title, color = RiftText, fontSize = 17.sp, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            Spacer(Modifier.height(6.dp))
+            Text(text, color = RiftMuted, fontSize = 13.sp, lineHeight = 18.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (prime) PillButton("Подробнее") {
+                    runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://uprojects.site/client"))) }
+                }
+                PillButton("Понятно", primary = true, onClick = onDismiss)
+            }
+        }
+    }
 }

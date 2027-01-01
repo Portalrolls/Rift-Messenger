@@ -161,6 +161,18 @@ internal fun AppSettingsScreen(state: RiftUiState, viewModel: RiftViewModel, onB
             }
             ToggleRow("Анимации интерфейса", "Плавные переходы между экранами", RiftPrefs.animations) { RiftPrefs.toggle("animations", it) }
             ToggleRow("Новогодний режим", "Снег поверх интерфейса", RiftPrefs.snow) { RiftPrefs.toggle("snow", it) }
+            SectionLabel("Интерфейс клиента", Modifier.padding(top = 8.dp))
+            SettingsCard("Язык интерфейса", "Вы можете помочь с переводом Rift Messenger: создайте PR с нужным языком в репозитории.") {
+                Box(Modifier.width(140.dp)) { SelectField(listOf("ru" to "Русский"), RiftPrefs.language, RiftPrefs::pickLanguage) }
+            }
+            SettingsCard("Масштаб интерфейса", "Размер текста и элементов на страницах") {}
+            ScaleDots()
+            SectionLabel("Подключение и регион", Modifier.padding(top = 8.dp))
+            RouteCard()
+            SectionLabel("Звуки", Modifier.padding(top = 8.dp))
+            ToggleRow("Звуки интерфейса", "Тихий щелчок при нажатии на кнопки", RiftPrefs.uiSounds) { RiftPrefs.toggle("ui_sounds", it) }
+            ToggleRow("Рингтоны звонков", "Входящий и исходящий звонок, вход и выход из голосового", RiftPrefs.callSounds) { RiftPrefs.toggle("call_sounds", it) }
+            ToggleRow("Звуки сообщений", "Отправка и новые сообщения", RiftPrefs.messageSounds) { RiftPrefs.toggle("message_sounds", it) }
             SectionLabel("Уведомления", Modifier.padding(top = 8.dp))
             ToggleRow("Уведомления", "Сообщения, упоминания и звонки", RiftPrefs.notifications) { RiftPrefs.toggle("notifications", it) }
             SectionLabel("Аккаунт", Modifier.padding(top = 8.dp))
@@ -171,4 +183,60 @@ internal fun AppSettingsScreen(state: RiftUiState, viewModel: RiftViewModel, onB
     if (picker) AccentPicker { picker = false }
     if (confirmOut) ConfirmDialog("Выйти из аккаунта", "Понадобится снова войти через Microsoft или Ely.by.", "Выйти",
         onConfirm = { confirmOut = false; viewModel.signOut() }, onDismiss = { confirmOut = false })
+}
+
+
+@Composable
+private fun SettingsCard(title: String, hint: String, trailing: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(RiftPanel).border(1.dp, RiftBorder, RoundedCornerShape(12.dp)).padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = RiftText, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            if (hint.isNotBlank()) Text(hint, color = RiftMuted, fontSize = 12.sp, lineHeight = 16.sp)
+        }
+        Spacer(Modifier.width(10.dp))
+        trailing()
+    }
+}
+
+/** Ползунок масштаба из точек, как в «Интерфейс клиента». */
+@Composable
+private fun ScaleDots() {
+    val steps = listOf(0.85f, 0.9f, 0.95f, 1f, 1.05f, 1.1f, 1.15f)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        steps.forEach { v ->
+            val on = kotlin.math.abs(RiftPrefs.uiScale - v) < 0.01f
+            val before = v < RiftPrefs.uiScale
+            Box(Modifier.weight(1f).height(28.dp).clickable { RiftPrefs.pickScale(v) }, contentAlignment = Alignment.Center) {
+                Box(Modifier.then(if (on) Modifier.size(16.dp) else Modifier.fillMaxWidth().height(6.dp))
+                    .clip(if (on) CircleShape else RoundedCornerShape(3.dp))
+                    .background(if (on || before) RiftPrefs.accent else RiftPanelRaised))
+            }
+        }
+    }
+    Text("${(RiftPrefs.uiScale * 100).toInt()}%", color = RiftMuted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 14.dp))
+}
+
+/** Маршрут к сервисам: «Через Россию» / «Через Европу» / авто, с пингом обоих входов. */
+@Composable
+private fun RouteCard() {
+    val ping by produceState<Pair<Long?, Long?>>(null to null, app.rift.messenger.data.Edge.route) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            app.rift.messenger.data.Edge.probe("ru") to app.rift.messenger.data.Edge.probe("eu")
+        }
+    }
+    val route = app.rift.messenger.data.Edge.route
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(RiftPanel).border(1.dp, RiftBorder, RoundedCornerShape(12.dp)).padding(14.dp)) {
+        Text("Подключение к uprojects.site", color = RiftText, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        Text("Россия идёт напрямую на московский сервер. Европа — через eu.uprojects.site. Выбор сохраняется и не зависит от VPN.",
+            color = RiftMuted, fontSize = 12.sp, lineHeight = 16.sp)
+        Spacer(Modifier.height(8.dp))
+        SelectField(
+            listOf("AUTO" to "Автоматически", "RU" to "Через Россию", "EU" to "Через Европу"), route.name,
+            { app.rift.messenger.data.Edge.choose(app.rift.messenger.data.Edge.Route.valueOf(it)) }
+        )
+        Spacer(Modifier.height(6.dp))
+        fun ms(v: Long?) = v?.let { "$it мс" } ?: "…"
+        Text("Москва ${ms(ping.first)} · Европа ${ms(ping.second)}", color = RiftFaint, fontSize = 12.sp)
+    }
 }

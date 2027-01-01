@@ -1,5 +1,8 @@
 package app.rift.messenger.data
 
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
+
 import app.rift.messenger.BuildConfig
 import app.rift.messenger.security.TokenVault
 import app.rift.messenger.data.resolveMessengerAssetUrl
@@ -357,11 +360,17 @@ class MessengerRepository(
         parsed.ifEmpty { listOf(IceServerConfig(listOf("stun:stun.l.google.com:19302"))) }
     }
 
+    private val signalGson = com.google.gson.GsonBuilder().serializeNulls().create()
+
     suspend fun sendVoiceSignal(
         conversationId: String,
         body: Map<String, Any?>
     ): Result<Unit> = apiCall {
-        requireJson(api.sendSignal(conversationId, body))
+        // Как в MC-Messenger: пустые sdp, candidate и channelId уходят как null, а не пропускаются.
+        val full = linkedMapOf<String, Any?>("sdp" to null, "candidate" to null, "channelId" to null)
+        full.putAll(body)
+        val raw = signalGson.toJson(full)
+        requireJson(api.sendSignal(conversationId, raw.toRequestBody("application/json; charset=utf-8".toMediaType())))
         Unit
     }
 

@@ -153,6 +153,9 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
         setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
+            val baseDensity = androidx.compose.ui.platform.LocalDensity.current
+            val scaled = androidx.compose.ui.unit.Density(baseDensity.density * RiftPrefs.uiScale, baseDensity.fontScale)
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides scaled) {
             RiftApp(
                 state = state,
                 viewModel = viewModel,
@@ -165,6 +168,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             )
+            }
         }
     }
 
@@ -194,7 +198,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Section { CHATS, NEWS, AGENT, SETTINGS }
+private enum class Section { CHATS, NEWS, AGENT, SETTINGS, SKINS }
 
 @Composable
 private fun RiftApp(
@@ -295,7 +299,8 @@ private fun RiftApp(
                                             onOpenProfile = { profileCard = it },
                                             onShowMembers = { showMembers = true },
                                             onOpenAgent = { section = Section.AGENT },
-                                            onOpenNews = { section = Section.NEWS }
+                                            onOpenNews = { section = Section.NEWS },
+                                            onOpenSkins = { section = Section.SKINS }
                                         )
                                     }
                                     UserBar(state, viewModel, onOpenProfile = { profileCard = it }, onSettings = { section = Section.SETTINGS })
@@ -311,6 +316,9 @@ private fun RiftApp(
                                     Box(Modifier.weight(1f)) { NewsScreen(me = state.me, onOpenProfile = { profileCard = it }) }
                                 }
                                 Section.AGENT -> app.rift.messenger.agent.PixiAgentScreen(myName = state.me?.shownName.orEmpty(), onBack = { section = Section.CHATS })
+                                Section.SKINS -> Box(Modifier.fillMaxSize().navigationBarsPadding()) {
+                                    SkinsScreen(state, viewModel, onBack = { section = Section.CHATS })
+                                }
                                 Section.SETTINGS -> Box(Modifier.fillMaxSize().navigationBarsPadding()) {
                                     AppSettingsScreen(state, viewModel, onBack = { section = Section.CHATS }, onOpenProfile = { profileCard = it })
                                 }

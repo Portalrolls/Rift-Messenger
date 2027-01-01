@@ -26,7 +26,7 @@ class TokenVault(context: Context) {
 
     fun clear() {
         cached = ""
-        preferences.edit().remove(KEY_TOKEN).remove(KEY_PROVIDER).remove(KEY_ELY_REFRESH).apply()
+        preferences.edit().remove(KEY_TOKEN).remove(KEY_PROVIDER).remove(KEY_ELY_REFRESH).remove(KEY_GAME).apply()
     }
 
     var provider: String?
@@ -37,7 +37,13 @@ class TokenVault(context: Context) {
         get() = preferences.getString(KEY_ELY_REFRESH, null)
         set(value) { preferences.edit().putString(KEY_ELY_REFRESH, value).apply() }
 
+    /** Токен игры для смены скина: Minecraft (MSA) или Ely.by. */
+    var gameAccessToken: String?
+        get() = preferences.getString(KEY_GAME, null)
+        set(value) { preferences.edit().putString(KEY_GAME, value).apply() }
+
     companion object {
+        private const val KEY_GAME = "game_access_token"
         private const val KEY_TOKEN = "messenger_session_token"
         private const val KEY_PROVIDER = "messenger_provider"
         private const val KEY_ELY_REFRESH = "ely_refresh_token"

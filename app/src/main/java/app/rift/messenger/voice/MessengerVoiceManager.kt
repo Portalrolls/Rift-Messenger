@@ -59,7 +59,11 @@ class MessengerVoiceManager(
     private var peerName: String = ""
     private var voiceChannelId: String? = null
     private var myUserId: String = ""
+    /** Мой ник для callerName в call_ring. */
+    var peerNameSelf: String = ""
     private var muted = false
+    /** «Заглушить звук» (наушники): не слышим никого и сами молчим, как в MC-Messenger. */
+    private var deafened = false
     private var speakerphone = true
     private var iceServers: List<PeerConnection.IceServer> = emptyList()
 
@@ -75,6 +79,7 @@ class MessengerVoiceManager(
         }
         state = state.copy(
             muted = muted,
+            deafened = deafened,
             speakerphone = speakerphone,
             connectedPeers = connected,
             error = error
@@ -119,7 +124,7 @@ class MessengerVoiceManager(
         if (audioSource == null) {
             audioSource = factory!!.createAudioSource(MediaConstraints())
             localTrack = factory!!.createAudioTrack("rift_audio_track", audioSource)
-            localTrack?.setEnabled(!muted)
+            localTrack?.setEnabled(!muted && !deafened)
         }
 
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
@@ -301,13 +306,13 @@ class MessengerVoiceManager(
             }
             override fun onIceCandidatesRemoved(candidates: Array<IceCandidate>) = Unit
             override fun onAddStream(stream: MediaStream) {
-                stream.audioTracks.forEach { it.setEnabled(true) }
+                stream.audioTracks.forEach { it.setEnabled(!deafened) }
             }
             override fun onRemoveStream(stream: MediaStream) = Unit
             override fun onDataChannel(channel: org.webrtc.DataChannel) = Unit
             override fun onRenegotiationNeeded() = Unit
             override fun onAddTrack(receiver: RtpReceiver, mediaStreams: Array<MediaStream>) {
-                (receiver.track() as? AudioTrack)?.setEnabled(true)
+                (receiver.track() as? AudioTrack)?.setEnabled(!deafened)
                 (receiver.track() as? VideoTrack)?.let { video ->
                     video.setEnabled(true)
                     remoteVideo[remoteId] = video
@@ -463,9 +468,19 @@ class MessengerVoiceManager(
         publish(null)
         runCatching {
             ensureFactory()
-            sendSignal("call_ring", targetId, channelId = null)
+            sendSignal("call_ring", targetId, channelId = null, extra = mapOf("callerName" to peerNameSelf))
         }.onFailure {
             reset(it.message ?: "Не удалось начать звонок.")
+            return
+        }
+        // Без ответа 45 секунд — сбрасываем, как в MC-Messenger.
+        val ringing = targetId
+        scope.launch {
+            kotlinx.coroutines.delay(45_000)
+            if (state.phase == "outgoing" && peerId == ringing) {
+                runCatching { sendSignal("call_hangup", ringing, channelId = null) }
+                reset("Нет ответа")
+            }
         }
     }
 
@@ -502,12 +517,25 @@ class MessengerVoiceManager(
         reset()
     }
 
+    /** Микрофон. Работает и вне звонка: выбор сохраняется и применяется при входе. */
     suspend fun toggleMute() {
-        if (state.phase == "idle" || state.phase == "incoming") return
-        muted = !muted
-        localTrack?.setEnabled(!muted)
-        if (voiceChannelId != null && conversationId != null) {
-            repository.updateVoiceState(conversationId!!, voiceChannelId!!, muted, false)
+        if (deafened) { deafened = false; muted = false } else muted = !muted
+        applySelfAudio()
+    }
+
+    /** Наушники: заглушить всех собеседников и свой микрофон. */
+    suspend fun toggleDeafen() {
+        deafened = !deafened
+        applySelfAudio()
+    }
+
+    private suspend fun applySelfAudio() {
+        localTrack?.setEnabled(!muted && !deafened)
+        peerConnections.values.forEach { pc ->
+            runCatching { pc.receivers.forEach { r -> (r.track() as? AudioTrack)?.setEnabled(!deafened) } }
+        }
+        if (state.phase != "idle" && voiceChannelId != null && conversationId != null) {
+            repository.updateVoiceState(conversationId!!, voiceChannelId!!, muted || deafened, deafened)
                 .onFailure { publish(it.message) }
         }
         publish()
@@ -537,6 +565,7 @@ class MessengerVoiceManager(
             ensureFactory()
             val members = repository.joinVoiceChannel(convId, channelId, muted).getOrThrow()
             state = state.copy(phase = "voice", participants = members)
+            if (muted || deafened) scope.launch { applySelfAudio() }
             publish()
             members.filter { it.userId != currentUserId && currentUserId < it.userId }
                 .forEach { member -> offerTo(member.userId) }
@@ -582,6 +611,8 @@ class MessengerVoiceManager(
         val incomingConversation = payload.get("conversationId")?.takeIf { it.isJsonPrimitive }?.asString
         val incomingChannel = payload.get("channelId")?.takeIf { it.isJsonPrimitive }?.asString
 
+        // Свои же сигналы (эхо с другой сессии) не трогают текущий звонок.
+        if (myUserId.isNotBlank() && from == myUserId && type.startsWith("call_")) return
         when (type) {
             "vc_speaking" -> {
                 if (incomingChannel != voiceChannelId || from == myUserId) return
@@ -749,10 +780,8 @@ class MessengerVoiceManager(
                 publish()
             }
             "deafen" -> {
-                val deafen = payload.get("enabled")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true
-                speakerphone = !deafen
-                applyAudioRoute()
-                publish()
+                deafened = payload.get("enabled")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true
+                scope.launch { applySelfAudio() }
             }
         }
     }
@@ -787,10 +816,9 @@ class MessengerVoiceManager(
         peerId = null
         peerName = ""
         voiceChannelId = null
-        muted = false
         speakerphone = true
         iceServers = emptyList()
-        state = MessengerVoiceUiState(error = error)
+        state = MessengerVoiceUiState(error = error, muted = muted, deafened = deafened)
         onState(state)
     }
 

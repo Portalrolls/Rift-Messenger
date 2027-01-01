@@ -30,6 +30,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -75,15 +77,15 @@ private const val CLIENT_VERSION = "2.0.0-release"
 internal data class PixiModel(val id: String, val tier: String, val family: String, val tone: Color)
 
 internal val PIXI_MODELS = listOf(
-    PixiModel("pixi-2.0-lite", "Lite", "Pixi 2.0", Color(0xFF3EC98A)),
-    PixiModel("pixi-2.0-pro", "Pro", "Pixi 2.0", Color(0xFF3B93F0)),
-    PixiModel("pixi-2.0-ultra", "Ultra", "Pixi 2.0", Color(0xFF8B5CF6)),
-    PixiModel("pixi-2.1-flash", "Flash", "Pixi 2.1", Color(0xFFF0B429)),
+    PixiModel("pixi-2.0-lite", "Lite", "Pixi 2.0", Color(0xFF747474)),
+    PixiModel("pixi-2.0-pro", "Pro", "Pixi 2.0", Color(0xFFC4FF83)),
+    PixiModel("pixi-2.0-ultra", "Ultra", "Pixi 2.0", Color(0xFF3292FF)),
+    PixiModel("pixi-2.1-flash", "Flash", "Pixi 2.1", Color(0xFFC084FC)),
 )
 
 internal val PIXI_SHAPES = listOf("cercle", "galet", "squircle", "capsule", "triangle", "hexagone", "nuage", "goutte")
 internal val PIXI_COLORS = listOf(
-    "#8b5e3c", "#e8483f", "#f08a24", "#f0b429", "#3ecf8e", "#2fbfa0",
+    "#0a0a0c", "#8b5e3c", "#e8483f", "#f08a24", "#f0b429", "#3ecf8e", "#2fbfa0",
     "#3b93f0", "#8b5cf6", "#e152b0", "#a3a3a3", "#f1efe9"
 )
 
@@ -319,71 +321,100 @@ internal fun presentAnswer(reply: String, reasoning: String): Pair<String, Strin
 
 /* ---------------------------- Голова агента ---------------------------- */
 
-private fun shapePath(shape: String, size: Size): Path {
+/** Контур и глаза из движка Bloub (uagent/bloub/skins.ts), кадр покоя. RAYON = 100. */
+private class PixiShape(val radii: FloatArray, val eyes: List<FloatArray>)
+
+private val BLOUB_SHAPES: Map<String, PixiShape> = mapOf(
+    "cercle" to PixiShape(floatArrayOf(1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f,1f),
+        listOf(floatArrayOf(0.96f,0.18f,-0.21f,0.97f,-16.24f,-17.73f), floatArrayOf(0.88f,-0.19f,0.25f,0.97f,41.71f,-17.89f))),
+    "galet" to PixiShape(floatArrayOf(0.9765f,0.9614f,0.9462f,0.9319f,0.919f,0.9083f,0.8998f,0.8937f,0.8899f,0.8881f,0.8879f,0.8889f,0.8906f,0.8927f,0.8948f,0.8967f,0.8985f,0.9002f,0.9021f,0.9044f,0.9076f,0.9118f,0.9175f,0.9248f,0.9336f,0.9439f,0.9553f,0.9672f,0.979f,0.99f,0.9992f,1.0059f,1.0095f,1.0092f,1.0048f,0.9963f,0.9837f,0.9675f,0.9486f,0.9278f,0.9064f,0.8856f,0.8666f,0.8506f,0.8386f,0.8315f,0.8297f,0.8333f,0.8422f,0.8559f,0.8736f,0.8942f,0.9164f,0.9391f,0.9608f,0.9804f,0.9967f,1.0091f,1.0169f,1.02f,1.0184f,1.0126f,1.0031f,0.9908f),
+        listOf(floatArrayOf(0.96f,0.18f,-0.21f,0.97f,-14.54f,-15.87f), floatArrayOf(0.88f,-0.19f,0.25f,0.97f,42.49f,-18.23f))),
+    "squircle" to PixiShape(floatArrayOf(0.9591f,0.9637f,0.9776f,1.0007f,1.0321f,1.0696f,1.108f,1.1383f,1.15f,1.1383f,1.108f,1.0696f,1.0321f,1.0007f,0.9776f,0.9637f,0.9591f,0.9637f,0.9776f,1.0007f,1.0321f,1.0696f,1.108f,1.1383f,1.15f,1.1383f,1.108f,1.0696f,1.0321f,1.0007f,0.9776f,0.9637f,0.9591f,0.9637f,0.9776f,1.0007f,1.0321f,1.0696f,1.108f,1.1383f,1.15f,1.1383f,1.108f,1.0696f,1.0321f,1.0007f,0.9776f,0.9637f,0.9591f,0.9637f,0.9776f,1.0007f,1.0321f,1.0696f,1.108f,1.1383f,1.15f,1.1383f,1.108f,1.0696f,1.0321f,1.0007f,0.9776f,0.9637f),
+        listOf(floatArrayOf(0.96f,0.18f,-0.21f,0.97f,-18.61f,-20.33f), floatArrayOf(0.88f,-0.19f,0.25f,0.97f,43.35f,-18.61f))),
+    "capsule" to PixiShape(floatArrayOf(1.04f,1.0363f,1.0265f,1.0095f,0.9868f,0.9576f,0.9235f,0.8842f,0.8409f,0.7945f,0.7457f,0.703f,0.6711f,0.6479f,0.6321f,0.623f,0.62f,0.623f,0.6321f,0.6479f,0.6711f,0.703f,0.7457f,0.7945f,0.8409f,0.8842f,0.9235f,0.9576f,0.9868f,1.0095f,1.0265f,1.0363f,1.04f,1.0363f,1.0265f,1.0095f,0.9868f,0.9576f,0.9235f,0.8842f,0.8409f,0.7945f,0.7457f,0.703f,0.6711f,0.6479f,0.6321f,0.623f,0.62f,0.623f,0.6321f,0.6479f,0.6711f,0.703f,0.7457f,0.7945f,0.8409f,0.8842f,0.9235f,0.9576f,0.9868f,1.0095f,1.0265f,1.0363f),
+        listOf(floatArrayOf(0.96f,0.18f,-0.21f,0.97f,-23.77f,3.72f), floatArrayOf(0.88f,-0.19f,0.25f,0.97f,30.42f,0.64f))),
+    "triangle" to PixiShape(floatArrayOf(0.8429f,0.8981f,0.971f,1.0481f,1.0972f,1.1168f,1.1142f,1.0831f,1.025f,0.9444f,0.878f,0.8277f,0.7901f,0.7628f,0.7443f,0.7335f,0.73f,0.7335f,0.7443f,0.7628f,0.7901f,0.8277f,0.878f,0.9444f,1.025f,1.0831f,1.1142f,1.1168f,1.0972f,1.0481f,0.971f,0.8981f,0.8429f,0.8014f,0.7709f,0.7496f,0.7363f,0.7304f,0.7316f,0.7399f,0.7558f,0.78f,0.8139f,0.8596f,0.9201f,0.9991f,1.0679f,1.1057f,1.12f,1.1057f,1.0679f,0.9991f,0.9201f,0.8596f,0.8139f,0.78f,0.7558f,0.7399f,0.7316f,0.7304f,0.7363f,0.7496f,0.7709f,0.8014f),
+        listOf(floatArrayOf(0.96f,0.18f,-0.21f,0.97f,-12.42f,-13.54f), floatArrayOf(0.88f,-0.19f,0.25f,0.97f,30.71f,-13.08f))),
+    "hexagone" to PixiShape(floatArrayOf(1.04f,1.0245f,0.9879f,0.9606f,0.9436f,0.936f,0.9375f,0.9482f,0.9685f,0.9996f,1.0329f,1.0381f,1.0126f,0.9776f,0.9538f,0.94f,0.9355f,0.94f,0.9538f,0.9776f,1.0126f,1.0381f,1.0329f,0.9996f,0.9685f,0.9482f,0.9375f,0.936f,0.9436f,0.9606f,0.9879f,1.0245f,1.04f,1.0245f,0.9879f,0.9606f,0.9436f,0.936f,0.9375f,0.9482f,0.9685f,0.9996f,1.0329f,1.0381f,1.0126f,0.9776f,0.9538f,0.94f,0.9355f,0.94f,0.9538f,0.9776f,1.0126f,1.0381f,1.0329f,0.9996f,0.9685f,0.9482f,0.9375f,0.936f,0.9436f,0.9606f,0.9879f,1.0245f),
+        listOf(floatArrayOf(0.96f,0.18f,-0.21f,0.97f,-15.96f,-17.43f), floatArrayOf(0.88f,-0.19f,0.25f,0.97f,39.3f,-16.84f))),
+    "nuage" to PixiShape(floatArrayOf(0.9157f,0.9505f,0.976f,0.9922f,0.9987f,0.9956f,0.9829f,0.9606f,0.9291f,0.8886f,0.8395f,0.8587f,0.8746f,0.8866f,0.8944f,0.898f,0.8972f,0.8921f,0.8828f,0.8694f,0.8522f,0.8346f,0.8845f,0.9273f,0.9626f,0.9897f,1.0085f,1.0186f,1.02f,1.0126f,0.9964f,0.9718f,0.939f,0.8985f,0.8507f,0.7964f,0.7772f,0.8064f,0.8297f,0.8469f,0.8576f,0.8618f,0.8593f,0.8502f,0.8347f,0.8129f,0.7851f,0.7519f,0.7137f,0.6712f,0.656f,0.6974f,0.7336f,0.7641f,0.7885f,0.8064f,0.8175f,0.8219f,0.8193f,0.8098f,0.7936f,0.7709f,0.8201f,0.8721f),
+        listOf(floatArrayOf(0.96f,0.18f,-0.21f,0.97f,-13.93f,-15.2f), floatArrayOf(0.88f,-0.19f,0.25f,0.97f,33.27f,-14.2f))),
+    "goutte" to PixiShape(floatArrayOf(0.6151f,0.6442f,0.6737f,0.7041f,0.7351f,0.7658f,0.7954f,0.8249f,0.8515f,0.8773f,0.8995f,0.9201f,0.9363f,0.9499f,0.9596f,0.9653f,0.9679f,0.9653f,0.9596f,0.9499f,0.9363f,0.9201f,0.8995f,0.8773f,0.8515f,0.8249f,0.7954f,0.7658f,0.7351f,0.7041f,0.6737f,0.6442f,0.6151f,0.5879f,0.5661f,0.551f,0.5418f,0.5379f,0.5393f,0.5459f,0.5582f,0.5766f,0.6024f,0.637f,0.6827f,0.7433f,0.8244f,0.9354f,1.04f,0.9354f,0.8244f,0.7433f,0.6827f,0.637f,0.6024f,0.5766f,0.5582f,0.5459f,0.5393f,0.5379f,0.5418f,0.551f,0.5661f,0.5879f),
+        listOf(floatArrayOf(0.96f,0.18f,-0.21f,0.97f,-9.13f,-9.93f), floatArrayOf(0.88f,-0.19f,0.25f,0.97f,22.65f,-9.55f)))
+)
+
+private const val BLOUB_PAPER = 0xFF121212
+
+private fun shapePath(shape: String, size: Size, breathe: Float = 1f): Path {
+    val prof = BLOUB_SHAPES[shape] ?: BLOUB_SHAPES.getValue("cercle")
     val cx = size.width / 2f
     val cy = size.height / 2f
-    val r = size.minDimension / 2f * 0.92f
+    val r = size.minDimension / 2f / 1.18f
+    val n = prof.radii.size
+    val pts = List(n) { i ->
+        val a = i / n.toDouble() * 2 * PI
+        val k = prof.radii[i] * r
+        Offset(cx + cos(a).toFloat() * k * breathe, cy + sin(a).toFloat() * k / breathe)
+    }
+    // Сглаживание Catmull-Rom, как плавный bodyPath у Bloub.
     val path = Path()
-    fun radial(fn: (Double) -> Double) {
-        val steps = 96
-        for (i in 0..steps) {
-            val a = i / steps.toDouble() * 2 * PI
-            val k = fn(a).toFloat() * r
-            val x = cx + cos(a).toFloat() * k
-            val y = cy + sin(a).toFloat() * k
-            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-        }
-        path.close()
+    path.moveTo(pts[0].x, pts[0].y)
+    for (i in 0 until n) {
+        val p0 = pts[(i - 1 + n) % n]; val p1 = pts[i]; val p2 = pts[(i + 1) % n]; val p3 = pts[(i + 2) % n]
+        path.cubicTo(
+            p1.x + (p2.x - p0.x) / 6f, p1.y + (p2.y - p0.y) / 6f,
+            p2.x - (p3.x - p1.x) / 6f, p2.y - (p3.y - p1.y) / 6f,
+            p2.x, p2.y
+        )
     }
-    when (shape) {
-        "galet" -> radial { a -> (1 + 0.075 * cos(2 * a + 0.5) + 0.035 * cos(3 * a + 2.1)) / 1.1 }
-        "squircle" -> radial { a ->
-            val c = Math.abs(cos(a)); val s = Math.abs(sin(a)); val n = 4.2
-            Math.pow(Math.pow(c, n) + Math.pow(s, n), -1 / n) / 1.19
-        }
-        "capsule" -> path.addRoundRect(androidx.compose.ui.geometry.RoundRect(cx - r, cy - r * 0.62f, cx + r, cy + r * 0.62f, r * 0.62f, r * 0.62f))
-        "triangle" -> radial { a ->
-            val n = 3; val seg = 2 * PI / n; val t = ((a + PI / 2) % seg + seg) % seg - seg / 2
-            (cos(PI / n) / cos(t)).coerceAtMost(1.0) * 0.98 + 0.02 * cos(3 * (a + PI / 2))
-        }
-        "hexagone" -> radial { a ->
-            val n = 6; val seg = 2 * PI / n; val t = (a % seg + seg) % seg - seg / 2
-            (cos(PI / n) / cos(t)) * 0.97
-        }
-        "nuage" -> radial { a -> 0.86 + 0.1 * cos(5 * a - 0.6) + 0.04 * sin(a) }
-        "goutte" -> radial { a -> 0.78 + 0.2 * -sin(a) * (if (sin(a) < 0) 1.0 else 0.35) }
-        else -> path.addOval(androidx.compose.ui.geometry.Rect(cx - r, cy - r, cx + r, cy + r))
-    }
+    path.close()
     return path
 }
 
-/** Голова агента с глазами: анимация моргания и «дыхания» как у bloub. */
+/** Голова агента как в MC-Messenger: тело цвета агента, глаза-«таблетки» вырезаны. */
 @Composable
 internal fun AgentHead(shape: String, color: String, size: Dp, modifier: Modifier = Modifier, thinking: Boolean = false) {
-    val body = parseColor(color, Color(0xFFE8483F))
-    val light = (body.red * 0.299f + body.green * 0.587f + body.blue * 0.114f) > 0.72f
-    val eye = if (light) Color(0xFF17171A) else Color(0xFF111114)
+    val body = parseColor(color, Color(0xFF0A0A0C))
     val transition = rememberInfiniteTransition(label = "head")
     val blink by transition.animateFloat(
         1f, 1f,
-        infiniteRepeatable(keyframes { durationMillis = 4200; 1f at 0; 1f at 3900; 0.1f at 4020; 1f at 4200 }),
+        infiniteRepeatable(keyframes { durationMillis = 4600; 1f at 0; 1f at 4300; 0.12f at 4420; 1f at 4600 }),
         label = "blink"
+    )
+    val breathe by transition.animateFloat(
+        0.985f, 1.015f,
+        infiniteRepeatable(tween(if (thinking) 700 else 2400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "breathe"
     )
     val look by transition.animateFloat(
         -1f, 1f,
-        infiniteRepeatable(tween(if (thinking) 900 else 3600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        infiniteRepeatable(tween(if (thinking) 800 else 5200, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "look"
     )
+    val prof = BLOUB_SHAPES[shape] ?: BLOUB_SHAPES.getValue("cercle")
     Canvas(modifier.size(size)) {
-        drawPath(shapePath(shape, this.size), body)
-        val w = this.size.width
-        val ew = w * 0.085f
-        val eh = w * 0.2f * blink
-        val dx = look * w * 0.035f
-        val y = this.size.height * 0.46f
-        listOf(0.37f, 0.63f).forEach { fx ->
-            drawRoundRect(eye, topLeft = Offset(w * fx - ew / 2 + dx, y - eh / 2), size = Size(ew, eh.coerceAtLeast(w * 0.02f)),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(ew / 2, ew / 2))
+        drawPath(shapePath(shape, this.size, breathe), body)
+        val unit = this.size.minDimension / 2f / 1.18f / 100f
+        val cx = this.size.width / 2f
+        val cy = this.size.height / 2f
+        val eyeColor = Color(BLOUB_PAPER)
+        val shift = if (thinking) look * 9f else look * 3f
+        prof.eyes.forEach { m ->
+            val matrix = androidx.compose.ui.graphics.Matrix().apply {
+                // SVG matrix(a,b,c,d,e,f) → столбцы Compose
+                values[androidx.compose.ui.graphics.Matrix.ScaleX] = m[0] * unit
+                values[androidx.compose.ui.graphics.Matrix.SkewY] = m[1] * unit
+                values[androidx.compose.ui.graphics.Matrix.SkewX] = m[2] * unit
+                values[androidx.compose.ui.graphics.Matrix.ScaleY] = m[3] * unit
+                values[androidx.compose.ui.graphics.Matrix.TranslateX] = cx + (m[4] + shift) * unit
+                values[androidx.compose.ui.graphics.Matrix.TranslateY] = cy + m[5] * unit
+            }
+            val eye = Path().apply {
+                val h = 8.5f * blink
+                addRoundRect(androidx.compose.ui.geometry.RoundRect(-13.5f, -h, 13.5f, h, h, h))
+                transform(matrix)
+            }
+            drawPath(eye, eyeColor)
         }
     }
 }
@@ -405,6 +436,7 @@ internal fun PixiAgentScreen(myName: String, onBack: () -> Unit) {
     var showModels by remember { mutableStateOf(false) }
     var showPlus by remember { mutableStateOf(false) }
     var showContext by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<AgentSession?>(null) }
     var busy by remember { mutableStateOf(false) }
     var live by remember { mutableStateOf<AgentMsg?>(null) }
     var input by remember { mutableStateOf("") }
@@ -545,9 +577,11 @@ internal fun PixiAgentScreen(myName: String, onBack: () -> Unit) {
                     }
                     Spacer(Modifier.width(8.dp))
                     Row(Modifier.clip(RoundedCornerShape(16.dp)).background(RiftPanelRaised).clickable { showModels = true }.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(8.dp).clip(RoundedCornerShape(2.dp)).background(activeModel.tone))
+                        PixiMark(activeModel.tone, 14.dp)
                         Spacer(Modifier.width(6.dp))
-                        Text(activeModel.tier, color = RiftText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        TierBadge(activeModel)
+                        Spacer(Modifier.width(4.dp))
+                        Text("˄", color = RiftMuted, fontSize = 12.sp)
                     }
                     Spacer(Modifier.weight(1f))
                     val used = contextUsage(session.messages, input)
@@ -589,13 +623,16 @@ internal fun PixiAgentScreen(myName: String, onBack: () -> Unit) {
                 sessions.forEach { s ->
                     val on = s.id == currentId
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (on) RiftPanelRaised else Color.Transparent)
-                        .clickable { currentId = s.id; showList = false }.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        .pressable(onClick = { currentId = s.id; showList = false }, onLongClick = { deleting = s }).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         AgentHead(s.shape, s.color, 28.dp)
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(s.name, color = RiftText, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                             val last = s.messages.lastOrNull { it.text.isNotBlank() }?.text ?: "Нет сообщений"
                             Text(last, color = RiftMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        IconButton(onClick = { deleting = s }, modifier = Modifier.size(30.dp)) {
+                            McIcon("pixi/Pixi_DeleteAgent.svg", 16.dp, tint = RiftMuted, description = "Удалить чат")
                         }
                     }
                 }
@@ -604,19 +641,24 @@ internal fun PixiAgentScreen(myName: String, onBack: () -> Unit) {
     }
 
     if (showModels) {
-        ActionSheet(title = "Модель", onDismiss = { showModels = false }, actions = PIXI_MODELS.map { row ->
-            val locked = !unlocked(row.id)
-            SheetAction(
-                label = "${row.tier} · ${row.family}",
-                subtitle = when {
-                    locked -> "Эта модель сейчас недоступна публично. Она может быть открыта позже"
-                    row.id == activeModel.id -> "Выбрана"
-                    row.id == PIXI_MODELS[0].id -> "Бесплатно"
-                    else -> "Доступна по вашему аккаунту"
-                },
-                icon = if (locked) "icons/lock.svg" else null,
-            ) { if (!locked) { model = row.id; AgentStore.setModel(context, row.id) } }
-        })
+        ModelPicker(activeModel.id, ::unlocked, onDismiss = { showModels = false }) { row ->
+            model = row.id; AgentStore.setModel(context, row.id); showModels = false
+        }
+    }
+    deleting?.let { target ->
+        ConfirmDialog(
+            title = "Удалить чат",
+            text = "Чат с агентом ${target.name} и вся его история будут удалены с этого устройства.",
+            confirm = "Удалить",
+            onConfirm = {
+                if (busy && target.id == currentId) stop()
+                val rest = sessions.filterNot { it.id == target.id }.ifEmpty { listOf(AgentStore.fresh(0)) }
+                sessions = rest
+                if (currentId == target.id || rest.none { it.id == currentId }) currentId = rest.first().id
+                AgentStore.save(context, rest); deleting = null
+            },
+            onDismiss = { deleting = null }
+        )
     }
     if (showPlus) {
         ActionSheet(onDismiss = { showPlus = false }, actions = listOf(
@@ -645,10 +687,7 @@ internal fun PixiAgentScreen(myName: String, onBack: () -> Unit) {
             onDismiss = { showInfo = false },
             onChange = { update(it) },
             onCopyId = { scope.launch { clipboard.setClipEntry(androidx.compose.ui.platform.ClipEntry(ClipData.newPlainText("id", session.id))) } },
-            onDelete = {
-                val rest = sessions.filterNot { it.id == session.id }.ifEmpty { listOf(AgentStore.fresh(0)) }
-                sessions = rest; currentId = rest.first().id; AgentStore.save(context, rest); showInfo = false
-            }
+            onDelete = { showInfo = false; deleting = session }
         )
     }
 }
@@ -677,7 +716,8 @@ private fun AgentBubble(msg: AgentMsg, session: AgentSession, streaming: Boolean
             }
             when {
                 streaming && msg.text.isBlank() -> ThinkingDots()
-                else -> Text(msg.text, color = if (msg.error) RiftDnd else RiftText, fontSize = 15.sp, lineHeight = 21.sp)
+                msg.error -> Text(msg.text, color = RiftDnd, fontSize = 15.sp, lineHeight = 21.sp)
+                else -> AgentText(msg.text)
             }
         }
     }
@@ -838,3 +878,119 @@ private fun readTextFile(context: Context, uri: Uri): Pair<String, String>? = ru
     val text = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }?.decodeToString() ?: return null
     name to text.take(60_000)
 }.getOrNull()
+
+
+/* --------------------------- Модели и текст --------------------------- */
+
+/** Значок Pixi: квадрат и маленький квадрат в углу (launcherMark). */
+@Composable
+internal fun PixiMark(tone: Color, size: Dp) {
+    Canvas(Modifier.size(size)) {
+        val u = this.size.width / 16f
+        drawRect(tone, size = Size(11 * u, 11 * u))
+        drawRect(tone, topLeft = Offset(11 * u, 11 * u), size = Size(5 * u, 5 * u))
+    }
+}
+
+@Composable
+private fun TierBadge(row: PixiModel) {
+    val ink = when (row.tier) { "Pro" -> Color(0xD9000000); "Ultra" -> Color(0xD9FFFFFF); else -> Color.White }
+    Box(Modifier.heightIn(min = 18.dp).widthIn(min = 36.dp).clip(RoundedCornerShape(6.dp)).background(row.tone).padding(horizontal = 5.dp),
+        contentAlignment = Alignment.Center) {
+        Text(row.tier, color = ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
+/** Выбор модели как uag2-model-menu: значок, плашка тарифа, семейство, замок или «Выбрана». */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ModelPicker(current: String, unlocked: (String) -> Boolean, onDismiss: () -> Unit, onPick: (PixiModel) -> Unit) {
+    var hint by remember { mutableStateOf(false) }
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = RiftPanel, contentColor = RiftText, contentWindowInsets = { WindowInsets.navigationBars }) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp).padding(bottom = 14.dp)) {
+            Text("Модель", color = RiftMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp))
+            PIXI_MODELS.forEach { row ->
+                val locked = !unlocked(row.id)
+                val on = row.id == current
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 1.dp).clip(RoundedCornerShape(8.dp))
+                        .background(if (on) Color(0x0DFFFFFF) else Color.Transparent)
+                        .clickable { if (locked) hint = true else onPick(row) }
+                        .padding(horizontal = 8.dp, vertical = 9.dp)
+                        .alpha(if (locked) 0.55f else 1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    PixiMark(row.tone, 16.dp)
+                    Spacer(Modifier.width(8.dp))
+                    TierBadge(row)
+                    Spacer(Modifier.width(8.dp))
+                    Text(row.family, color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    when {
+                        locked -> McIcon("icons/lock.svg", 14.dp, tint = Color(0x8CFFFFFF), description = "Недоступна")
+                        on -> Text("Выбрана", color = Color(0x59FFFFFF), fontSize = 14.sp)
+                    }
+                }
+            }
+            if (hint) Text("Эта модель сейчас недоступна публично. Она может быть открыта позже.", color = RiftMuted, fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp))
+        }
+    }
+}
+
+/**
+ * Ответ агента: абзацы с отступом, списки, **жирный** и `код`, как в пузыре MC-Messenger.
+ * Склеенные при потоковой выдаче слова («слово.Слово») разделяются пробелом.
+ */
+@Composable
+private fun AgentText(raw: String) {
+    val text = remember(raw) { tidySpaces(raw) }
+    val blocks = remember(text) { text.split(Regex("\\n{2,}")).map { it.trimEnd() }.filter { it.isNotBlank() } }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        blocks.forEach { block ->
+            if (block.startsWith("```")) {
+                val code = block.removePrefix("```").substringAfter('\n', "").removeSuffix("```").trimEnd()
+                Text(code, color = RiftText, fontSize = 13.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(RiftPanelRaised).horizontalScroll(rememberScrollState()).padding(10.dp))
+            } else {
+                Text(inlineMarkdown(block), color = RiftText, fontSize = 15.sp, lineHeight = 21.sp)
+            }
+        }
+    }
+}
+
+private fun tidySpaces(raw: String): String = raw
+    .replace('\u00A0', ' ')
+    .replace(Regex("[\u200B\u200C\u200D\uFEFF]"), "")
+    // «слово.Слово», «слово,слово» — только для кириллицы, чтобы не ломать ссылки и имена файлов.
+    .replace(Regex("([а-яё])([.!?…])([А-ЯЁ])"), "$1$2 $3")
+    .replace(Regex("([а-яёА-ЯЁ])([,;:])([а-яёА-ЯЁ])"), "$1$2 $3")
+
+private fun inlineMarkdown(block: String): androidx.compose.ui.text.AnnotatedString = androidx.compose.ui.text.buildAnnotatedString {
+    val lines = block.lines()
+    lines.forEachIndexed { li, lineRaw ->
+        var line = lineRaw
+        val bullet = Regex("^\\s*([-*•])\\s+").find(line)
+        val heading = Regex("^#{1,4}\\s+").find(line)
+        if (bullet != null) { append("•  "); line = line.substring(bullet.range.last + 1) }
+        if (heading != null) line = line.substring(heading.range.last + 1)
+        val start = length
+        var i = 0
+        while (i < line.length) {
+            when {
+                line.startsWith("**", i) && line.indexOf("**", i + 2) > i + 1 -> {
+                    val end = line.indexOf("**", i + 2)
+                    withStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Bold)) { append(line.substring(i + 2, end)) }
+                    i = end + 2
+                }
+                line[i] == '`' && line.indexOf('`', i + 1) > i -> {
+                    val end = line.indexOf('`', i + 1)
+                    withStyle(androidx.compose.ui.text.SpanStyle(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, background = Color(0x22FFFFFF))) { append(line.substring(i + 1, end)) }
+                    i = end + 1
+                }
+                else -> { append(line[i]); i++ }
+            }
+        }
+        if (heading != null) addStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Bold), start, length)
+        if (li < lines.lastIndex) append('\n')
+    }
+}

@@ -102,7 +102,12 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
 
     private val voiceManagerDelegate = lazy {
         MessengerVoiceManager(application, repository) { voiceState ->
+            Sounds.onVoicePhase(_state.value.voice.phase, voiceState.phase)
+            val err = voiceState.error
+            val fresh = err != null && err != _state.value.voice.error
             _state.value = _state.value.copy(voice = voiceState)
+            // Раньше причина сброса звонка нигде не показывалась.
+            if (fresh) showError(err!!)
         }
     }
     private val voiceManager by voiceManagerDelegate
@@ -178,6 +183,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
             _state.value = _state.value.copy(busy = true, error = null)
             repository.createMessengerSession(accessToken, skinUrl, provider = "ely").onSuccess { session ->
                 refreshToken?.let { vault.elyRefreshToken = it }
+                vault.gameAccessToken = accessToken
                 _state.value = _state.value.copy(authenticated = true, me = session.user, busy = false)
                 remember(listOf(session.user))
                 refreshAll()
@@ -270,6 +276,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
                     minecraft.accessToken,
                     minecraft.skinUrl
                 ).getOrThrow()
+                vault.gameAccessToken = minecraft.accessToken
                 _state.value = _state.value.copy(
                     authenticated = true,
                     me = session.user,
@@ -347,6 +354,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
                 if (message != null) {
                     remember(listOf(MessengerUser(id = message.senderId, username = message.senderUsername)))
                     val mine = message.senderId != null && message.senderId == _state.value.me?.id
+                    if (!mine && channelId == null) Sounds.play("message")
                     val sameChannel = channelId == null || channelId == _state.value.selectedChannelId
                     if (isActive && sameChannel) {
                         val cur = _state.value
@@ -1019,6 +1027,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
         val conversation = _state.value.activeConversation ?: return
         val value = text.trim()
         if (value.isEmpty()) return
+        Sounds.play("send")
         val reply = replyToId ?: _state.value.replyTo?.id
         val me = _state.value.me
         val temp = MessengerMessage(
@@ -1228,6 +1237,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
         val me = _state.value.me ?: return
         val peerId = peer.id ?: return
         val myId = me.id ?: me.uuid.orEmpty()
+        voiceManager.peerNameSelf = me.shownName
         viewModelScope.launch {
             voiceManager.startDirectCall(
                 conversation.id,
@@ -1253,6 +1263,23 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleVoiceMute() {
         viewModelScope.launch { voiceManager.toggleMute() }
     }
+
+    fun toggleVoiceDeafen() {
+        viewModelScope.launch { voiceManager.toggleDeafen() }
+    }
+
+    /** Применить скин к аккаунту игры (Minecraft или Ely.by), как applyCosmetics в клиенте. */
+    suspend fun applySkin(png: ByteArray, slim: Boolean): app.rift.messenger.data.SkinApply.Outcome {
+        val r = app.rift.messenger.data.SkinApply.applySkin(vault.gameAccessToken, vault.provider, png, slim)
+        if (r.ok) refreshAll()
+        return r
+    }
+
+    suspend fun applyCape(capeId: String?): app.rift.messenger.data.SkinApply.Outcome = app.rift.messenger.data.SkinApply.applyCape(vault.gameAccessToken, vault.provider, capeId)
+
+    suspend fun myCapes(): List<app.rift.messenger.data.SkinApply.Cape> = app.rift.messenger.data.SkinApply.capes(vault.gameAccessToken, vault.provider, _state.value.me?.username)
+
+    val gameProvider: String? get() = vault.provider
 
     fun startScreenShare(permission: android.content.Intent) {
         viewModelScope.launch { voiceManager.startScreenShare(permission) }

@@ -29,6 +29,17 @@ object RiftPrefs {
         private set
     var notifications by mutableStateOf(true)
         private set
+    var uiSounds by mutableStateOf(true)
+        private set
+    var callSounds by mutableStateOf(true)
+        private set
+    var messageSounds by mutableStateOf(true)
+        private set
+    /** Масштаб интерфейса: 0.85…1.15, как ползунок «Масштаб интерфейса» в клиенте. */
+    var uiScale by mutableStateOf(1f)
+        private set
+    var language by mutableStateOf("ru")
+        private set
 
     fun init(context: Context) {
         val s = context.getSharedPreferences("rift_ui", Context.MODE_PRIVATE)
@@ -37,7 +48,15 @@ object RiftPrefs {
         snow = s.getBoolean("snow", false)
         animations = s.getBoolean("animations", true)
         notifications = s.getBoolean("notifications", true)
+        uiSounds = s.getBoolean("ui_sounds", true)
+        callSounds = s.getBoolean("call_sounds", true)
+        messageSounds = s.getBoolean("message_sounds", true)
+        uiScale = s.getFloat("ui_scale", 1f)
+        language = s.getString("language", "ru") ?: "ru"
     }
+
+    fun pickScale(v: Float) { uiScale = v; store?.edit()?.putFloat("ui_scale", v)?.apply() }
+    fun pickLanguage(v: String) { language = v; store?.edit()?.putString("language", v)?.apply() }
 
     private var savedPosts: Set<String> = emptySet()
 
@@ -57,7 +76,11 @@ object RiftPrefs {
 
     fun pickAccent(color: Color) { accent = color; store?.edit()?.putInt("accent", color.toArgb())?.apply() }
     fun toggle(key: String, on: Boolean) {
-        when (key) { "snow" -> snow = on; "animations" -> animations = on; else -> notifications = on }
+        when (key) {
+            "snow" -> snow = on; "animations" -> animations = on
+            "ui_sounds" -> uiSounds = on; "call_sounds" -> callSounds = on; "message_sounds" -> messageSounds = on
+            else -> notifications = on
+        }
         store?.edit()?.putBoolean(key, on)?.apply()
     }
 }

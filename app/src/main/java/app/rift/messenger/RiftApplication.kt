@@ -18,6 +18,7 @@ class RiftApplication : Application(), SingletonImageLoader.Factory {
         super.onCreate()
         Edge.init(this)
         RiftPrefs.init(this)
+        Sounds.init(this)
         Notifications.ensureChannels(this)
         app.rift.messenger.data.Social.init(this)
         // Прогреваем хранилище токена: Coil и сеть читают его без Context.

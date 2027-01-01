@@ -293,6 +293,7 @@ data class MessengerVoiceUiState(
     val peerName: String = "",
     val channelId: String? = null,
     val muted: Boolean = false,
+    val deafened: Boolean = false,
     val speakerphone: Boolean = true,
     val connectedPeers: Int = 0,
     val participants: List<VoiceParticipant> = emptyList(),

@@ -282,7 +282,7 @@ interface MessengerApi {
     @POST("api/messenger/conversations/{conversationId}/signals")
     suspend fun sendSignal(
         @Path("conversationId") conversationId: String,
-        @Body body: Map<String, Any?>
+        @Body body: okhttp3.RequestBody
     ): Response<JsonElement>
 
     @POST("api/messenger/conversations/{conversationId}/voice/{channelId}/join")
