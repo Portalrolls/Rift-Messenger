@@ -157,19 +157,56 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun onRealtimeEvent(eventName: String, payload: com.google.gson.JsonObject) {
+        val nestedMessage = payload.get("message")
+            ?.takeIf { it.isJsonObject }
+            ?.asJsonObject
+        val conversationId = payload.get("conversationId")
+            ?.takeIf { it.isJsonPrimitive }
+            ?.asString
+            ?.takeIf { it.isNotBlank() }
+            ?: nestedMessage?.get("conversationId")
+                ?.takeIf { it.isJsonPrimitive }
+                ?.asString
+
         when (eventName) {
-            "message", "message_deleted", "reaction" -> {
-                val conversationId = payload.get("conversationId")?.asString
-                if (conversationId == _state.value.activeConversation?.id) refreshMessages()
+            "message" -> {
+                val activeId = _state.value.activeConversation?.id
+                if (conversationId != null && conversationId == activeId) {
+                    refreshMessages()
+                    viewModelScope.launch {
+                        repository.markConversationRead(conversationId)
+                            .onFailure { _state.value = _state.value.copy(error = it.message) }
+                    }
+                }
                 refreshAll()
             }
-            "conversation", "conversation_updated", "member_changed", "read",
-            "friend", "presence", "activity", "channels" -> {
+            "message_deleted", "reaction" -> {
+                if (conversationId != null && conversationId == _state.value.activeConversation?.id) {
+                    refreshMessages()
+                }
                 refreshAll()
-                val active = _state.value.activeConversation?.id
-                if (active != null && payload.get("conversationId")?.asString == active) refreshMessages()
             }
-            // Typing and WebRTC signaling will be rendered by their dedicated UI controllers.
+            "conversation", "conversation_updated", "member_changed", "read" -> {
+                refreshAll()
+                if (conversationId != null && conversationId == _state.value.activeConversation?.id) {
+                    refreshMessages()
+                }
+            }
+            "channels" -> {
+                val active = _state.value.activeConversation
+                if (active != null && active.id == conversationId && active.peer == null) {
+                    viewModelScope.launch {
+                        repository.loadServerDetails(active.id).onSuccess { details ->
+                            _state.value = _state.value.copy(serverDetails = details)
+                        }.onFailure {
+                            _state.value = _state.value.copy(error = it.message)
+                        }
+                    }
+                }
+                refreshAll()
+            }
+            "friend", "presence", "activity" -> refreshAll()
+            // Typing and WebRTC signaling need dedicated UI controllers.
             else -> Unit
         }
     }
