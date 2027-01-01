@@ -10,7 +10,7 @@ Native Android companion for MC-Messenger. Rift Messenger is a mobile-first comm
 - Per-user MC-Messenger session exchange via `POST /api/messenger/session`.
 - Encrypted local Messenger session storage.
 - API repository for conversations, message history, direct-message creation, friends, profiles, channel details, message edits, reactions, pins and deletes.
-- The first set of upstream MC-Messenger SVG action icons is preserved in Android resources and attributed in `NOTICE.md`.
+- Original MC-Messenger SVGs are used for bottom navigation, friends, invitations, server discovery, search, chat actions, pins, calls, channels, members, stickers, reactions and composer controls; attribution is recorded in `NOTICE.md`.
 
 ## Backend
 
