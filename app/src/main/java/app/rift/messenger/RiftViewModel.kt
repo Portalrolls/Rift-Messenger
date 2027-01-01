@@ -2,6 +2,8 @@ package app.rift.messenger
 
 import android.app.Application
 import android.net.Uri
+import android.media.MediaRecorder
+import android.os.Build
 import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
@@ -18,6 +20,7 @@ import app.rift.messenger.data.ServerDetails
 import app.rift.messenger.security.TokenVault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,7 +45,9 @@ data class RiftUiState(
     val search: String = "",
     val favorites: Set<String> = emptySet(),
     val hiddenMessages: Set<String> = emptySet(),
-    val profile: MessengerUser? = null
+    val profile: MessengerUser? = null,
+    val isRecording: Boolean = false,
+    val recordingSeconds: Int = 0
 )
 
 class RiftViewModel(application: Application) : AndroidViewModel(application) {
@@ -51,6 +56,9 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
     private val minecraftAuth = MinecraftAuthService()
     private var realtime: MessengerRealtime? = null
     private var reconnectJob: Job? = null
+    private var mediaRecorder: MediaRecorder? = null
+    private var voiceRecordingFile: java.io.File? = null
+    private var recordingTimerJob: Job? = null
 
     private val local = application.getSharedPreferences("rift_local_state", 0)
     private val _state = MutableStateFlow(
@@ -271,7 +279,126 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeConversation() {
-        _state.value = _state.value.copy(activeConversation = null, messages = emptyList(), selectedChannelId = null)
+        if (_state.value.isRecording) stopVoiceRecording(send = false)
+        _state.value = _state.value.copy(
+            activeConversation = null,
+            serverDetails = null,
+            messages = emptyList(),
+            selectedChannelId = null
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    fun startVoiceRecording() {
+        if (_state.value.isRecording) return
+        if (_state.value.activeConversation == null) {
+            showError("Сначала открой переписку.")
+            return
+        }
+        try {
+            val app = getApplication<Application>()
+            val file = java.io.File(app.cacheDir, "rift_voice_${System.currentTimeMillis()}.m4a")
+            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(app)
+            } else {
+                MediaRecorder()
+            }
+            recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            recorder.setAudioSamplingRate(44_100)
+            recorder.setAudioEncodingBitRate(96_000)
+            recorder.setOutputFile(file.absolutePath)
+            recorder.prepare()
+            recorder.start()
+
+            mediaRecorder = recorder
+            voiceRecordingFile = file
+            _state.value = _state.value.copy(
+                isRecording = true,
+                recordingSeconds = 0,
+                error = null
+            )
+            recordingTimerJob?.cancel()
+            recordingTimerJob = viewModelScope.launch {
+                while (isActive && _state.value.isRecording) {
+                    delay(1_000)
+                    if (_state.value.isRecording) {
+                        _state.value = _state.value.copy(
+                            recordingSeconds = _state.value.recordingSeconds + 1
+                        )
+                    }
+                }
+            }
+        } catch (error: Exception) {
+            runCatching { mediaRecorder?.release() }
+            mediaRecorder = null
+            voiceRecordingFile?.delete()
+            voiceRecordingFile = null
+            _state.value = _state.value.copy(
+                isRecording = false,
+                recordingSeconds = 0,
+                error = error.message ?: "Не удалось начать запись голоса."
+            )
+        }
+    }
+
+    fun stopVoiceRecording(send: Boolean = true) {
+        val file = voiceRecordingFile
+        val conversation = _state.value.activeConversation
+        val channelId = _state.value.selectedChannelId
+        val recorder = mediaRecorder
+
+        recordingTimerJob?.cancel()
+        recordingTimerJob = null
+        mediaRecorder = null
+        voiceRecordingFile = null
+        _state.value = _state.value.copy(isRecording = false, recordingSeconds = 0)
+
+        val recorded = runCatching {
+            recorder?.stop()
+            recorder?.release()
+            file?.isFile == true && file.length() > 512
+        }.getOrElse {
+            runCatching { recorder?.release() }
+            false
+        }
+
+        if (!recorded || file == null || !send || conversation == null) {
+            file?.delete()
+            if (!recorded && send) {
+                _state.value = _state.value.copy(error = "Запись слишком короткая или не удалась.")
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, error = null)
+            val attachment = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = file.readBytes()
+                    require(bytes.size <= 12 * 1024 * 1024) { "Голосовое сообщение больше лимита 12 МБ." }
+                    AttachmentUpload(
+                        name = "voice-message.m4a",
+                        mime = "audio/mp4",
+                        dataBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    )
+                }
+            }
+            attachment.onSuccess {
+                repository.send(
+                    conversation.id,
+                    it.name,
+                    channelId,
+                    attachment = it
+                ).onSuccess { refreshMessages() }
+                    .onFailure { _state.value = _state.value.copy(error = it.message) }
+            }.onFailure {
+                _state.value = _state.value.copy(error = it.message)
+            }
+            file.delete()
+            _state.value = _state.value.copy(busy = false)
+        }
     }
 
     fun sendText(text: String, replyToId: String? = null) {
@@ -411,6 +538,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun signOut() {
+        if (_state.value.isRecording) stopVoiceRecording(send = false)
         reconnectJob?.cancel()
         realtime?.close()
         realtime = null
@@ -422,6 +550,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        if (_state.value.isRecording) stopVoiceRecording(send = false)
         reconnectJob?.cancel()
         realtime?.close()
         realtime = null
