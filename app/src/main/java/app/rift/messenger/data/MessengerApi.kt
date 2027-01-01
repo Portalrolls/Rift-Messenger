@@ -76,8 +76,20 @@ interface MessengerApi {
     @GET("api/messenger/users/{userId}/profile")
     suspend fun getUserProfile(@Path("userId") userId: String): Response<JsonElement>
 
+    @GET("api/messenger/users/search")
+    suspend fun searchUsers(
+        @Query("q") query: String,
+        @Query("limit") limit: Int = 5
+    ): Response<JsonElement>
+
     @POST("api/messenger/friends/{userId}/request")
     suspend fun sendFriendRequest(@Path("userId") userId: String): Response<JsonElement>
+
+    @POST("api/messenger/friends/{userId}/accept")
+    suspend fun acceptFriendRequest(@Path("userId") userId: String): Response<JsonElement>
+
+    @DELETE("api/messenger/friends/{userId}")
+    suspend fun declineFriendRequest(@Path("userId") userId: String): Response<JsonElement>
 
     @GET("api/messenger/rtc-config")
     suspend fun getRtcConfig(): Response<JsonElement>
