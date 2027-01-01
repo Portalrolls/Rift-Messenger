@@ -84,6 +84,30 @@ class MinecraftAuthService {
                 "Minecraft Services не вернул access token."
             }
 
+            // Match EML Lib MicrosoftAuth: verify Java Edition ownership.
+            val entitlementsRequest = Request.Builder()
+                .url("https://api.minecraftservices.com/entitlements/mcstore")
+                .header("Accept", "application/json")
+                .header("Authorization", "Bearer " + minecraftToken)
+                .get()
+                .build()
+
+            val entitlements = client.newCall(entitlementsRequest).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw IOException("Не удалось проверить Minecraft entitlement: HTTP " + response.code)
+                }
+                JSONObject(body)
+            }
+            val ownedItems = entitlements.optJSONArray("items") ?: JSONArray()
+            val ownsJava = (0 until ownedItems.length()).any { index ->
+                val itemName = ownedItems.optJSONObject(index)?.optString("name").orEmpty()
+                itemName == "product_minecraft" || itemName == "game_minecraft"
+            }
+            check(ownsJava) {
+                "Для этого Microsoft-аккаунта не подтверждена покупка Minecraft Java Edition."
+            }
+
             val profileRequest = Request.Builder()
                 .url("https://api.minecraftservices.com/minecraft/profile")
                 .header("Accept", "application/json")

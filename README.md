@@ -5,7 +5,7 @@ Native Android companion for MC-Messenger. Rift Messenger is a mobile-first comm
 ## Implemented Android features
 
 - Native Jetpack Compose mobile UI with the Rift charcoal/red theme and original upstream SVG action icons.
-- Microsoft public-client sign-in with PKCE, then Microsoft → Xbox Live → XSTS → Minecraft Services authentication.
+- Native Microsoft sign-in compatible with EML Lib 2.7.3's default Minecraft client ID, then Microsoft → Xbox Live → XSTS → Minecraft Services authentication.
 - Per-user MC-Messenger session exchange and encrypted Android Keystore-backed token storage.
 - Direct messages, conversation lists, friends, incoming/outgoing friend requests, presence status and profiles.
 - Message history, reply, edit, reactions, pin/unpin, local favourites, local "delete for me", copy text/ID, forward to a friend and report with a reason.
@@ -23,7 +23,9 @@ Production API base: `https://uprojects.site/client`. Messenger routes are under
 
 ## Microsoft sign-in
 
-Rift uses the native authorization code + PKCE flow with a loopback redirect, then Xbox Live, XSTS and Minecraft Services. The client ID (`app/build.gradle.kts`) is Prism Launcher's public one, so Microsoft's consent screen shows Prism Launcher. Prism asks forks and other apps to register their own ID; replace it before wider distribution. The Minecraft access token is sent to the MC-Messenger server to create a session.
+Rift follows the Microsoft authentication flow used by EML Lib 2.7.3. It uses the library's default official Minecraft public client ID `00000000402b5328`, the `login.live.com/oauth20_authorize.srf` endpoint, the `https://login.live.com/oauth20_desktop.srf` callback and the `XboxLive.signin offline_access` scope. The returned Microsoft token is exchanged through Xbox Live and XSTS for a Minecraft Services token, then exchanged with MC-Messenger for a per-user messenger session.
+
+EML Lib's `MicrosoftAuth` class itself requires Electron's `BrowserWindow` and cannot be loaded directly by a native Android app. Rift therefore implements the same Microsoft OAuth/token sequence with Android WebView and its Kotlin Xbox/Minecraft exchange; it does not bundle the Electron-only library or embed a client secret. The official client ID is public and is used only for this Microsoft OAuth flow, not as an API Bearer token.
 
 ## Build
 
@@ -33,7 +35,7 @@ For a stable release signature, add the repository secrets `RIFT_KEYSTORE_BASE64
 
 ## Known integration boundary
 
-The Android app contains the client flows and upstream API calls, but final production validation still requires a registered Microsoft app, real MC-Messenger test accounts, API permission checks, and tests on physical Android devices. Background push notifications and background/lock-screen call presentation are not part of this version.
+The Android app contains the client flows and upstream API calls. Final production validation still requires real MC-Messenger test accounts, API permission checks, and tests on physical Android devices. Background push notifications and background/lock-screen call presentation are not part of this version.
 
 ## Attribution
 

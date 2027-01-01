@@ -18,7 +18,7 @@ android {
         versionCode = 2
         versionName = "0.2.0"
 
-        buildConfigField("String", "MICROSOFT_CLIENT_ID", "\"c36a9fb6-4f2a-41ff-90bd-ae7cc92031eb\"")
+        buildConfigField("String", "MICROSOFT_CLIENT_ID", "\"00000000402b5328\"")
         buildConfigField("String", "MESSENGER_API_BASE", "\"https://uprojects.site/client/\"")
     }
 

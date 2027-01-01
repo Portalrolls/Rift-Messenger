@@ -1,29 +1,30 @@
 package app.rift.messenger.auth
 
 import android.app.Activity
-import androidx.activity.ComponentActivity
-import androidx.lifecycle.Lifecycle
-import java.net.SocketException
-import java.net.UnknownHostException
-import android.content.Intent
+import android.app.Dialog
 import android.net.Uri
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.TextView
 import app.rift.messenger.BuildConfig
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.net.ServerSocket
-import java.net.URLDecoder
-import java.security.MessageDigest
-import java.security.SecureRandom
-import java.util.Base64
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Native Microsoft public-client Authorization Code + PKCE flow.
- * The Prism Client ID identifies the OAuth app; it is not an API key.
+ * Android-native port of EML Lib 2.7.3 MicrosoftAuth.
+ *
+ * EML's MicrosoftAuth needs Electron's BrowserWindow and cannot be loaded
+ * directly into a native Android app. This reproduces its public-client flow:
+ * the official Minecraft client ID, live.com desktop callback, and Xbox scope.
  */
 class MicrosoftSignInManager {
     private val http = OkHttpClient.Builder()
@@ -33,175 +34,177 @@ class MicrosoftSignInManager {
         .build()
 
     fun signIn(activity: Activity, onResult: (Result<String>) -> Unit) {
-        Thread({
-            val result = runCatching { authorize(activity) }
-            activity.runOnUiThread { onResult(result) }
-        }, "rift-microsoft-oauth").start()
-    }
+        activity.runOnUiThread {
+            val webView = WebView(activity)
+            val dialog = Dialog(activity)
+            val completed = AtomicBoolean(false)
 
-    private fun authorize(activity: Activity): String {
-        val clientId = BuildConfig.MICROSOFT_CLIENT_ID
-        require(clientId.isNotBlank()) { "Microsoft Client ID не настроен." }
-
-        ServerSocket(0).use { server ->
-            server.soTimeout = CALLBACK_TIMEOUT_MS
-            val redirectUri = "http://localhost:${server.localPort}/"
-            val verifier = randomUrlSafe(32)
-            val challenge = Base64.getUrlEncoder().withoutPadding()
-                .encodeToString(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII)))
-            val state = randomUrlSafe(24)
-
-            val authorizationUri = Uri.parse(AUTHORIZE_ENDPOINT).buildUpon()
-                .appendQueryParameter("client_id", clientId)
-                .appendQueryParameter("response_type", "code")
-                .appendQueryParameter("response_mode", "query")
-                .appendQueryParameter("redirect_uri", redirectUri)
-                .appendQueryParameter("scope", SCOPES)
-                .appendQueryParameter("code_challenge", challenge)
-                .appendQueryParameter("code_challenge_method", "S256")
-                .appendQueryParameter("state", state)
-                .appendQueryParameter("prompt", "select_account")
-                .build()
-
-            activity.runOnUiThread {
-                activity.startActivity(Intent(Intent.ACTION_VIEW, authorizationUri))
+            fun finish(result: Result<String>) {
+                if (!completed.compareAndSet(false, true)) return
+                if (dialog.isShowing) dialog.dismiss()
+                runCatching { webView.stopLoading() }
+                runCatching { webView.webChromeClient = null }
+                runCatching { webView.webViewClient = WebViewClient() }
+                runCatching { webView.destroy() }
+                onResult(result)
             }
 
-            // Browsers may open spare connections or drop them early, so keep
-            // accepting until the real callback arrives.
-            var code = ""
-            while (code.isEmpty()) {
-                server.accept().use { socket ->
-                    val parameters = runCatching {
-                        socket.soTimeout = 5_000
-                        val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
-                        val target = reader.readLine().orEmpty().split(' ').getOrNull(1).orEmpty()
-                        while (!reader.readLine().isNullOrEmpty()) { }
-                        parseQuery(Uri.parse("http://localhost$target").encodedQuery.orEmpty())
-                    }.getOrDefault(emptyMap())
+            fun exchangeInBackground(code: String) {
+                val progress = TextView(activity).apply {
+                    text = "Вход завершён. Получаем токен Microsoft…"
+                    textSize = 15f
+                    setTextColor(android.graphics.Color.WHITE)
+                    setBackgroundColor(android.graphics.Color.rgb(14, 16, 18))
+                    gravity = android.view.Gravity.CENTER
+                    setPadding(24, 24, 24, 24)
+                }
+                dialog.setContentView(progress)
 
-                    if (parameters["state"] == state) {
-                        code = parameters["code"].orEmpty()
-                        // The page is cosmetic: a broken pipe here must not fail the sign-in.
-                        runCatching {
-                            writeBrowserResponse(socket, if (code.isNotEmpty()) "Вход завершён." else "Войти не удалось.")
-                        }
-                        if (code.isEmpty()) {
-                            error(parameters["error_description"] ?: parameters["error"] ?: "Microsoft не вернул код входа.")
-                        }
-                    }
+                Thread({
+                    val result = runCatching { exchangeAuthorizationCode(code) }
+                    activity.runOnUiThread { finish(result) }
+                }, "rift-microsoft-token-exchange").start()
+            }
+
+            fun handleCallback(rawUrl: String): Boolean {
+                val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return false
+                if (!uri.scheme.equals("https", ignoreCase = true) ||
+                    !uri.host.equals(CALLBACK_HOST, ignoreCase = true) ||
+                    uri.path != CALLBACK_PATH
+                ) {
+                    return false
+                }
+
+                val error = uri.getQueryParameter("error")
+                if (!error.isNullOrBlank()) {
+                    val description = uri.getQueryParameter("error_description")
+                    finish(
+                        Result.failure(
+                            IllegalStateException(
+                                description?.takeIf { it.isNotBlank() }
+                                    ?: "Microsoft завершил вход с ошибкой: $error"
+                            )
+                        )
+                    )
+                    return true
+                }
+
+                val code = uri.getQueryParameter("code").orEmpty()
+                if (code.isBlank()) {
+                    finish(Result.failure(IllegalStateException("Microsoft не вернул код авторизации.")))
+                } else {
+                    exchangeInBackground(code)
+                }
+                return true
+            }
+
+            webView.settings.javaScriptEnabled = true
+            webView.settings.domStorageEnabled = true
+            webView.settings.loadsImagesAutomatically = true
+            webView.webChromeClient = WebChromeClient()
+            webView.webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView,
+                    request: WebResourceRequest
+                ): Boolean = handleCallback(request.url.toString())
+
+                @Suppress("DEPRECATION")
+                override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean =
+                    handleCallback(url)
+
+                override fun onPageStarted(
+                    view: WebView,
+                    url: String,
+                    favicon: android.graphics.Bitmap?
+                ) {
+                    if (!handleCallback(url)) super.onPageStarted(view, url, favicon)
                 }
             }
 
-            awaitForeground(activity)
-            return withRetry { exchangeAuthorizationCode(code, redirectUri, verifier) }
-        }
-    }
+            dialog.setTitle("Вход через Microsoft")
+            dialog.setContentView(
+                webView,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+            dialog.setCancelable(true)
+            dialog.setCanceledOnTouchOutside(false)
+            dialog.setOnCancelListener {
+                finish(Result.failure(InterruptedException("Вход через Microsoft отменён.")))
+            }
+            dialog.show()
+            val metrics = activity.resources.displayMetrics
+            dialog.window?.setLayout(
+                (metrics.widthPixels * 0.94f).toInt(),
+                (metrics.heightPixels * 0.84f).toInt()
+            )
 
-    /** Android can block network access while the browser covers the app. */
-    private fun awaitForeground(activity: Activity) {
-        val lifecycle = (activity as ComponentActivity).lifecycle
-        val deadline = System.currentTimeMillis() + CALLBACK_TIMEOUT_MS
-        while (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            check(System.currentTimeMillis() < deadline) { "Вход не завершён: вернитесь в приложение и повторите." }
-            Thread.sleep(200)
-        }
-    }
-
-    private fun <T> withRetry(block: () -> T): T {
-        repeat(2) {
-            try {
-                return block()
-            } catch (_: UnknownHostException) {
-                Thread.sleep(1_500)
-            } catch (_: SocketException) {
-                Thread.sleep(1_500)
+            // EML clears live.com cookies before displaying its login window.
+            CookieManager.getInstance().removeAllCookies {
+                CookieManager.getInstance().flush()
+                if (!completed.get()) webView.loadUrl(buildAuthorizationUrl())
             }
         }
-        return try {
-            block()
-        } catch (e: UnknownHostException) {
-            throw IllegalStateException("Не найден адрес сервера Microsoft. Проверьте интернет и DNS. ${e.message}", e)
-        }
     }
 
-    private fun exchangeAuthorizationCode(code: String, redirectUri: String, verifier: String): String {
-        val form = FormBody.Builder()
+    private fun buildAuthorizationUrl(): String =
+        Uri.parse(AUTHORIZE_ENDPOINT).buildUpon()
+            .appendQueryParameter("client_id", BuildConfig.MICROSOFT_CLIENT_ID)
+            .appendQueryParameter("response_type", "code")
+            .appendQueryParameter("redirect_uri", REDIRECT_URI)
+            .appendQueryParameter("scope", SCOPES)
+            .appendQueryParameter("cobrandid", COBRAND_ID)
+            .appendQueryParameter("prompt", "select_account")
+            .build()
+            .toString()
+
+    private fun exchangeAuthorizationCode(code: String): String {
+        val body = FormBody.Builder()
             .add("client_id", BuildConfig.MICROSOFT_CLIENT_ID)
-            .add("grant_type", "authorization_code")
             .add("code", code)
-            .add("redirect_uri", redirectUri)
-            .add("code_verifier", verifier)
-            .add("scope", SCOPES)
+            .add("grant_type", "authorization_code")
+            .add("redirect_uri", REDIRECT_URI)
             .build()
 
         val request = Request.Builder()
             .url(TOKEN_ENDPOINT)
             .header("Accept", "application/json")
-            .post(form)
+            .post(body)
             .build()
 
         http.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty()
+            val payload = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                val errorJson = runCatching { JSONObject(body) }.getOrNull()
-                val description = errorJson?.optString("error_description")
+                val details = runCatching { JSONObject(payload) }.getOrNull()
+                val description = details?.optString("error_description")
                     ?.takeIf { it.isNotBlank() }
-                throw IllegalStateException(
-                    description ?: "Microsoft token exchange завершился с HTTP ${response.code}."
+                throw IOException(
+                    description ?: "Microsoft token exchange вернул HTTP ${response.code}: ${payload.take(240)}"
                 )
             }
-            val token = JSONObject(body).optString("access_token")
-            require(token.isNotBlank()) { "Microsoft не вернул access_token." }
+
+            val token = JSONObject(payload).optString("access_token")
+            if (token.isBlank()) throw IOException("Microsoft не вернул access_token.")
             return token
         }
     }
 
-    private fun parseQuery(query: String): Map<String, String> =
-        query.split('&')
-            .filter { it.isNotBlank() }
-            .mapNotNull { part ->
-                val index = part.indexOf('=')
-                if (index < 0) null else {
-                    URLDecoder.decode(part.substring(0, index), "UTF-8") to
-                        URLDecoder.decode(part.substring(index + 1), "UTF-8")
-                }
-            }
-            .toMap()
-
-    private fun writeBrowserResponse(socket: java.net.Socket, message: String) {
-        val body = """
-            <!doctype html>
-            <html lang="en"><meta charset="utf-8">
-            <meta name="viewport" content="width=device-width,initial-scale=1">
-            <title>Rift Messenger</title>
-            <body style="background:#101114;color:#f1f2f3;font:16px system-ui;padding:48px 24px">
-            <main style="max-width:460px;margin:auto">
-            <p style="color:#e2434b;font-weight:700;letter-spacing:.12em">RIFT MESSENGER</p>
-            <h2>$message</h2><p><a href="riftmessenger://auth" style="color:#f1f2f3;font-size:20px">Вернуться в Rift</a></p>
-            </main></body></html>
-        """.trimIndent().toByteArray(Charsets.UTF_8)
-        val output = socket.getOutputStream()
-        val headers = "HTTP/1.1 200 OK\r\n" +
-            "Content-Type: text/html; charset=utf-8\r\n" +
-            "Content-Length: ${body.size}\r\n" +
-            "Cache-Control: no-store\r\n" +
-            "Connection: close\r\n\r\n"
-        output.write(headers.toByteArray(Charsets.US_ASCII))
-        output.write(body)
-        output.flush()
-    }
-
-    private fun randomUrlSafe(byteCount: Int): String {
-        val bytes = ByteArray(byteCount)
-        SecureRandom().nextBytes(bytes)
-        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
-    }
-
     companion object {
-        private const val CALLBACK_TIMEOUT_MS = 300_000
-        private const val SCOPES = "XboxLive.SignIn XboxLive.offline_access"
-        private const val AUTHORIZE_ENDPOINT = "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize"
-        private const val TOKEN_ENDPOINT = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token"
+        private const val CLIENT_ID_EXPECTED = "00000000402b5328"
+        private const val REDIRECT_URI = "https://login.live.com/oauth20_desktop.srf"
+        private const val CALLBACK_HOST = "login.live.com"
+        private const val CALLBACK_PATH = "/oauth20_desktop.srf"
+        private const val SCOPES = "XboxLive.signin offline_access"
+        private const val COBRAND_ID = "8058f65d-ce06-4c30-9559-473c9275a65d"
+        private const val AUTHORIZE_ENDPOINT = "https://login.live.com/oauth20_authorize.srf"
+        private const val TOKEN_ENDPOINT = "https://login.live.com/oauth20_token.srf"
+
+        init {
+            check(BuildConfig.MICROSOFT_CLIENT_ID == CLIENT_ID_EXPECTED) {
+                "This flow requires the official Minecraft Microsoft client ID."
+            }
+        }
     }
 }

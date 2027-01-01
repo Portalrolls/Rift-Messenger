@@ -394,7 +394,7 @@ private fun SignInScreen(
             Spacer(Modifier.height(4.dp))
             Text("Продолжить с Microsoft", color = RiftText, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             Text(
-                "Нужен аккаунт Microsoft с Minecraft. Вход откроется в браузере.",
+                "Нужен аккаунт Microsoft с Minecraft. Вход откроется в окне приложения.",
                 color = RiftMuted,
                 fontSize = 12.sp,
                 lineHeight = 18.sp
