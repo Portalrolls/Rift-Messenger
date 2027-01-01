@@ -2,7 +2,7 @@ package app.rift.messenger
 
 import android.app.*
 import android.content.*
-import android.graphics.Bitmap
+
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -16,8 +16,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.size.Size
-import coil3.transform.Transformation
+
+
 
 object RiftPrefs {
     private var store: SharedPreferences? = null
@@ -39,41 +39,26 @@ object RiftPrefs {
         notifications = s.getBoolean("notifications", true)
     }
 
+    private var savedPosts: Set<String> = emptySet()
+
+    fun isSavedPost(id: String): Boolean {
+        if (savedPosts.isEmpty()) savedPosts = store?.getStringSet("saved_posts", emptySet())?.toSet().orEmpty()
+        return id in savedPosts
+    }
+
+    fun toggleSavedPost(id: String): Boolean {
+        val next = savedPosts.toMutableSet()
+        val on = next.add(id)
+        if (!on) next.remove(id)
+        savedPosts = next
+        store?.edit()?.putStringSet("saved_posts", next)?.apply()
+        return on
+    }
+
     fun pickAccent(color: Color) { accent = color; store?.edit()?.putInt("accent", color.toArgb())?.apply() }
     fun toggle(key: String, on: Boolean) {
         when (key) { "snow" -> snow = on; "animations" -> animations = on; else -> notifications = on }
         store?.edit()?.putBoolean(key, on)?.apply()
-    }
-}
-
-fun notifyMessage(context: Context, title: String, text: String) {
-    if (!RiftPrefs.notifications) return
-    val manager = context.getSystemService(NotificationManager::class.java)
-    if (!manager.areNotificationsEnabled()) return
-    manager.createNotificationChannel(NotificationChannel("messages", "Сообщения", NotificationManager.IMPORTANCE_HIGH))
-    val open = PendingIntent.getActivity(
-        context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-        PendingIntent.FLAG_IMMUTABLE
-    )
-    manager.notify(
-        title.hashCode(),
-        Notification.Builder(context, "messages").setSmallIcon(R.drawable.ic_stat_notification)
-            .setContentTitle(title).setContentText(text).setContentIntent(open).setAutoCancel(true).build()
-    )
-}
-
-/** Cuts the face and hat layer out of a Minecraft skin texture; other images pass through. */
-class HeadTransformation : Transformation() {
-    override val cacheKey = "minecraft-head"
-    override suspend fun transform(input: Bitmap, size: Size): Bitmap {
-        if (input.width != 64 || (input.height != 64 && input.height != 32)) return input
-        val out = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
-        val canvas = android.graphics.Canvas(out)
-        val paint = android.graphics.Paint().apply { isFilterBitmap = false }
-        val target = android.graphics.Rect(0, 0, 128, 128)
-        canvas.drawBitmap(input, android.graphics.Rect(8, 8, 16, 16), target, paint)
-        canvas.drawBitmap(input, android.graphics.Rect(40, 8, 48, 16), target, paint)
-        return out
     }
 }
 

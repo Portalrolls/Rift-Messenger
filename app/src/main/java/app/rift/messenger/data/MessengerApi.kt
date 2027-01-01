@@ -106,6 +106,9 @@ interface MessengerApi {
     @DELETE("api/messenger/friends/{userId}")
     suspend fun removeFriend(@Path("userId") userId: String): Response<JsonElement>
 
+    @POST("api/messenger/users/{userId}/block")
+    suspend fun blockUser(@Path("userId") userId: String, @Body body: Map<String, String> = emptyMap()): Response<JsonElement>
+
     @GET("api/messenger/users/blocked")
     suspend fun getBlockedUsers(): Response<JsonElement>
 
@@ -271,7 +274,10 @@ interface MessengerApi {
     suspend fun getRtcConfig(): Response<JsonElement>
 
     @POST("api/messenger/conversations/{conversationId}/typing")
-    suspend fun sendTyping(@Path("conversationId") conversationId: String): Response<JsonElement>
+    suspend fun sendTyping(
+        @Path("conversationId") conversationId: String,
+        @Body body: Map<String, String> = emptyMap()
+    ): Response<JsonElement>
 
     @POST("api/messenger/conversations/{conversationId}/signals")
     suspend fun sendSignal(

@@ -11,7 +11,7 @@ data class SessionRequest(
 data class MessengerUser(
     val id: String? = null,
     val uuid: String? = null,
-    @SerializedName(value = "username", alternate = ["name", "displayName", "display_name", "nickname"])
+    @SerializedName(value = "username", alternate = ["name", "displayName", "display_name"])
     val username: String? = null,
     val provider: String? = null,
     @SerializedName(value = "skinUrl", alternate = ["skin_url", "skin"])
@@ -28,8 +28,29 @@ data class MessengerUser(
     val badges: List<String> = emptyList(),
     val subscription: String? = null,
     val links: Map<String, String?>? = null,
-    val activity: PlayerActivity? = null
-)
+    val activity: PlayerActivity? = null,
+    /** Ник на сервере (PATCH members/{id}/nickname). */
+    val nickname: String? = null,
+    val roleIds: List<String> = emptyList(),
+    /** owner | admin | member */
+    val role: String? = null,
+    val lastSeenAt: Long = 0L,
+    val createdAt: Long = 0L,
+    val statusText: String? = null,
+    val marker: String? = null
+) {
+    val isBot: Boolean get() = provider == "bot" || id?.startsWith("bot:") == true
+    /** Имя для показа: серверный ник, иначе ник аккаунта. */
+    val shownName: String get() = nickname?.takeIf { it.isNotBlank() } ?: username?.takeIf { it.isNotBlank() } ?: "Игрок"
+    /** В сети, как в MC-Messenger: статус не offline и lastSeen за последние 2 минуты; боты всегда в сети. */
+    val isOnline: Boolean get() {
+        if (isBot) return true
+        val st = presenceStatus?.lowercase()
+        if (st == "offline") return false
+        if (lastSeenAt > 0L) return System.currentTimeMillis() - lastSeenAt < 2 * 60 * 1000
+        return st == "online" || st == "busy" || st == "dnd"
+    }
+}
 
 data class PlayerActivity(
     val hosting: Boolean = false,
@@ -37,7 +58,8 @@ data class PlayerActivity(
     val server: String? = null,
     val build: String? = null,
     val version: String? = null,
-    val loader: String? = null
+    val loader: String? = null,
+    val status: String? = null
 )
 
 data class SessionResponse(
@@ -62,10 +84,40 @@ data class Conversation(
     @SerializedName(value = "coverUrl", alternate = ["cover_url", "bannerUrl", "banner_url"])
     val coverUrl: String? = null,
     val spaceKind: String? = null,
-    val isProject: Boolean = false
-)
+    val isProject: Boolean = false,
+    val createdBy: String? = null,
+    val myRole: String? = null,
+    val roles: List<ServerRole> = emptyList(),
+    val membersTotal: Int = 0,
+    val mentionCount: Int = 0
+) {
+    val isDirect: Boolean get() = type == "dm" || peer != null
+    /** server | group — как roomKind() в MC-Messenger. */
+    val isServer: Boolean get() {
+        if (isDirect) return false
+        if (isProject) return true
+        if (spaceKind == "group") return false
+        if (spaceKind == "server") return true
+        if (!description.isNullOrBlank() || !avatarUrl.isNullOrBlank() || !coverUrl.isNullOrBlank()) return true
+        if (members.size > 10) return true
+        val parts = title.orEmpty().split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        if (parts.size < 2) return true
+        val names = members.mapNotNull { it.username?.trim()?.lowercase() }
+        val looksLikeDmGroup = parts.all { it in names }
+        return !looksLikeDmGroup
+    }
+}
 
 data class MessageListResponse(val messages: List<MessengerMessage> = emptyList())
+
+data class MessageReply(
+    val id: String,
+    val senderId: String? = null,
+    val senderUsername: String? = null,
+    val body: String? = null,
+    val deleted: Boolean = false,
+    val attachmentName: String? = null
+)
 
 data class MessengerMessage(
     @SerializedName(value = "id", alternate = ["messageId", "message_id"])
@@ -86,7 +138,10 @@ data class MessengerMessage(
     val attachment: MessageAttachment? = null,
     val reactions: List<MessageReaction> = emptyList(),
     val pinned: Boolean = false,
-    val channelId: String? = null
+    val channelId: String? = null,
+    val replyTo: MessageReply? = null,
+    val conversationId: String? = null,
+    val pending: Boolean = false
 )
 
 data class MessageAttachment(
@@ -98,7 +153,13 @@ data class MessageAttachment(
     val size: Long? = null,
     @SerializedName(value = "url", alternate = ["downloadUrl", "download_url", "path", "src"])
     val url: String? = null
-)
+) {
+    val isImage: Boolean get() = mime?.startsWith("image/") == true ||
+        name?.lowercase()?.let { n -> listOf(".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp").any { n.endsWith(it) } } == true
+    val isVideo: Boolean get() = mime?.startsWith("video/") == true
+    val isAudio: Boolean get() = mime?.startsWith("audio/") == true ||
+        name?.lowercase()?.let { it.endsWith(".m4a") || it.endsWith(".ogg") || it.endsWith(".webm") || it.endsWith(".mp3") } == true
+}
 
 data class MessageReaction(
     val emoji: String,
@@ -128,8 +189,15 @@ data class Channel(
     val categoryId: String? = null,
     val position: Int = 0,
     val userLimit: Int? = null,
-    val members: List<MessengerUser> = emptyList()
-)
+    val members: List<MessengerUser> = emptyList(),
+    /** text | news | rules — вид текстового канала. */
+    val channelKind: String? = null,
+    val slowmodeSeconds: Int = 0,
+    val isNsfw: Boolean = false,
+    val bannerUrl: String? = null
+) {
+    val isVoice: Boolean get() = kind == "voice"
+}
 
 data class ChannelCategory(
     val id: String,
@@ -181,7 +249,8 @@ data class ServerRole(
     val name: String,
     val color: String = "#99AAB5",
     val position: Int = 0,
-    val permissions: Map<String, Boolean> = emptyMap()
+    val permissions: Map<String, Boolean> = emptyMap(),
+    val hoist: Boolean = true
 )
 
 data class ServerInvite(

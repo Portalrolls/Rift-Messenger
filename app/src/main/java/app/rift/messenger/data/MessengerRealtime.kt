@@ -17,12 +17,8 @@ import java.util.concurrent.TimeUnit
  * normal Authorization header as well.
  */
 class MessengerRealtime(
-    private val apiBase: String,
-    private val http: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .retryOnConnectionFailure(true)
-        .build()
+    private val apiBase: String = Edge.base,
+    private val http: OkHttpClient = Edge.streamClient
 ) {
     private var source: EventSource? = null
     @Volatile private var stopped = true
@@ -37,15 +33,14 @@ class MessengerRealtime(
         if (sessionToken.isBlank()) return
         stopped = false
 
-        val base = apiBase.trimEnd('/') + "/"
+        val base = Edge.base.trimEnd('/') + "/"
         val encoded = URLEncoder.encode(sessionToken, StandardCharsets.UTF_8.name())
         val request = Request.Builder()
             .url(base + "api/messenger/stream?token=" + encoded)
             .header("Accept", "text/event-stream")
             .header("Cache-Control", "no-cache")
             .header("Authorization", "Bearer " + sessionToken)
-            .header("User-Agent", "Rift-Messenger-Android")
-            .get()
+                        .get()
             .build()
 
         source = EventSources.createFactory(http).newEventSource(

@@ -9,6 +9,7 @@ import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.rift.messenger.auth.MinecraftAuthService
+import app.rift.messenger.data.Social
 import app.rift.messenger.data.ApiFactory
 import app.rift.messenger.data.AttachmentUpload
 import app.rift.messenger.data.Conversation
@@ -59,8 +60,22 @@ data class RiftUiState(
     val profile: MessengerUser? = null,
     val isRecording: Boolean = false,
     val recordingSeconds: Int = 0,
-    val voice: MessengerVoiceUiState = MessengerVoiceUiState()
-)
+    val voice: MessengerVoiceUiState = MessengerVoiceUiState(),
+    /** Кеш пользователей по id: ники, лица, статусы для сообщений и списков. */
+    val people: Map<String, MessengerUser> = emptyMap(),
+    /** Кто печатает в открытой беседе: userId -> время события. */
+    val typing: Map<String, Long> = emptyMap(),
+    val loadingOlder: Boolean = false,
+    val historyEnd: Boolean = false,
+    val replyTo: MessengerMessage? = null,
+    val mutedChannels: Set<String> = emptySet(),
+    val pinnedChannels: Set<String> = emptySet()
+) {
+    fun person(id: String?): MessengerUser? = id?.let { people[it] }
+    /** Настоящее имя отправителя — никогда не «Вы». */
+    fun nameOf(id: String?, fallback: String? = null): String =
+        person(id)?.shownName ?: fallback?.takeIf { it.isNotBlank() } ?: (if (id != null && id == me?.id) me?.shownName else null) ?: "Игрок"
+}
 
 class RiftViewModel(application: Application) : AndroidViewModel(application) {
     private val vault = TokenVault(application)
@@ -77,7 +92,9 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
         RiftUiState(
             authenticated = !vault.readToken().isNullOrBlank(),
             favorites = local.getStringSet("favorites", emptySet())?.toSet().orEmpty(),
-            hiddenMessages = local.getStringSet("hidden_messages", emptySet())?.toSet().orEmpty()
+            hiddenMessages = local.getStringSet("hidden_messages", emptySet())?.toSet().orEmpty(),
+            mutedChannels = local.getStringSet("muted_channels", emptySet())?.toSet().orEmpty(),
+            pinnedChannels = local.getStringSet("pinned_channels", emptySet())?.toSet().orEmpty()
         )
     )
     val state: StateFlow<RiftUiState> = _state.asStateFlow()
@@ -94,7 +111,141 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
             refreshAll()
             refreshStickerInventory()
             startRealtime()
+            startBackgroundFeeds()
         }
+    }
+
+    private var feedsJob: Job? = null
+    private val seenNews = application.getSharedPreferences("rift_news_seen", 0)
+
+    /** Опрос «Новостей» и ленты MC-Messenger: уведомление о новых публикациях. */
+    private fun startBackgroundFeeds() {
+        if (feedsJob?.isActive == true) return
+        feedsJob = viewModelScope.launch {
+            launch { runCatching { app.rift.messenger.data.Social.refreshSnapshot() } }
+            while (isActive) {
+                runCatching { checkFreshPosts() }
+                delay(3 * 60_000L)
+            }
+        }
+    }
+
+    private suspend fun checkFreshPosts() {
+        val fresh = NewsFeed.latest(getApplication())
+        for ((source, post) in fresh) {
+            val key = "last_$source"
+            val last = seenNews.getString(key, null)
+            if (last == null) { seenNews.edit().putString(key, post.id).apply(); continue }
+            if (last == post.id) continue
+            seenNews.edit().putString(key, post.id).apply()
+            if (post.authorId.isNotBlank() && post.authorId == _state.value.me?.id) continue
+            val title = if (source == "articles") "Новости: " + post.title.ifBlank { "новая статья" }
+                else "MC-Messenger: " + post.authorName.ifBlank { "новая публикация" }
+            val text = (post.title.takeIf { source != "articles" && it.isNotBlank() } ?: post.body)
+                .replace(Regex("\\s+"), " ").take(180).ifBlank { "Новая публикация в ленте" }
+            Notifications.show(getApplication(), Notifications.NEWS, title, text, key = "news_$source", tab = "news")
+        }
+    }
+
+    /** Запоминает пользователей, чтобы везде показывать ники и лица. */
+    private fun remember(users: Collection<MessengerUser?>) {
+        val add = users.filterNotNull().filter { !it.id.isNullOrBlank() }
+        if (add.isEmpty()) return
+        val next = _state.value.people.toMutableMap()
+        for (u in add) {
+            val prev = next[u.id!!]
+            next[u.id] = if (prev == null) u else u.copy(
+                username = u.username ?: prev.username,
+                skinUrl = u.skinUrl ?: prev.skinUrl,
+                avatarUrl = u.avatarUrl ?: prev.avatarUrl,
+                uuid = u.uuid ?: prev.uuid,
+                provider = u.provider ?: prev.provider,
+                bannerUrl = u.bannerUrl ?: prev.bannerUrl,
+                presenceStatus = u.presenceStatus ?: prev.presenceStatus,
+                lastSeenAt = maxOf(u.lastSeenAt, prev.lastSeenAt),
+                verified = u.verified || prev.verified,
+                nickname = u.nickname ?: prev.nickname,
+                roleIds = u.roleIds.ifEmpty { prev.roleIds },
+                role = u.role ?: prev.role
+            )
+        }
+        _state.value = _state.value.copy(people = next)
+    }
+
+    fun completeElySignIn(accessToken: String, skinUrl: String?, refreshToken: String?) {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, error = null)
+            repository.createMessengerSession(accessToken, skinUrl, provider = "ely").onSuccess { session ->
+                refreshToken?.let { vault.elyRefreshToken = it }
+                _state.value = _state.value.copy(authenticated = true, me = session.user, busy = false)
+                remember(listOf(session.user))
+                refreshAll()
+                refreshStickerInventory()
+                startRealtime()
+                startBackgroundFeeds()
+            }.onFailure {
+                _state.value = _state.value.copy(busy = false, error = it.message ?: "Не удалось войти через Ely.by.")
+            }
+        }
+    }
+
+    fun setReplyTo(message: MessengerMessage?) {
+        _state.value = _state.value.copy(replyTo = message)
+    }
+
+    fun toggleChannelFlag(kind: String, channelId: String) {
+        val current = if (kind == "mute") _state.value.mutedChannels else _state.value.pinnedChannels
+        val next = current.toMutableSet().apply { if (!add(channelId)) remove(channelId) }
+        local.edit().putStringSet(if (kind == "mute") "muted_channels" else "pinned_channels", next).apply()
+        _state.value = if (kind == "mute") _state.value.copy(mutedChannels = next) else _state.value.copy(pinnedChannels = next)
+    }
+
+    fun markRead(conversationId: String) {
+        viewModelScope.launch { repository.markConversationRead(conversationId) }
+        _state.value = _state.value.copy(conversations = _state.value.conversations.map {
+            if (it.id == conversationId) it.copy(unreadCount = 0, mentionCount = 0) else it
+        })
+    }
+
+    private var lastTypingSent = 0L
+    fun notifyTyping() {
+        val conversation = _state.value.activeConversation ?: return
+        val now = System.currentTimeMillis()
+        if (now - lastTypingSent < 3_000) return
+        lastTypingSent = now
+        viewModelScope.launch { repository.sendTyping(conversation.id, _state.value.selectedChannelId) }
+    }
+
+    /** Подгрузка старой истории: before = время самого старого сообщения. */
+    fun loadOlder() {
+        val st = _state.value
+        val conversation = st.activeConversation ?: return
+        if (st.loadingOlder || st.historyEnd || st.loading) return
+        val oldest = st.messages.firstOrNull()?.createdAt ?: return
+        _state.value = st.copy(loadingOlder = true)
+        viewModelScope.launch {
+            repository.loadMessages(conversation.id, st.selectedChannelId, before = oldest).onSuccess { older ->
+                val cur = _state.value
+                if (cur.activeConversation?.id != conversation.id) return@onSuccess
+                val known = cur.messages.mapTo(HashSet()) { it.id }
+                val add = older.filter { it.id !in known }
+                _state.value = cur.copy(
+                    messages = (add + cur.messages).sortedBy { it.createdAt ?: 0L },
+                    loadingOlder = false,
+                    historyEnd = add.isEmpty()
+                )
+            }.onFailure {
+                _state.value = _state.value.copy(loadingOlder = false, error = it.message)
+            }
+        }
+    }
+
+    /** Найти профиль пользователя для всплывающей карточки (без перехода). */
+    suspend fun fetchProfile(userId: String): MessengerUser? =
+        repository.loadProfile(userId).getOrNull()?.also { remember(listOf(it)) } ?: _state.value.people[userId]
+
+    fun searchUsers(query: String, onResult: (List<MessengerUser>) -> Unit) {
+        viewModelScope.launch { onResult(repository.searchUsers(query).getOrNull().orEmpty()) }
     }
 
     fun dismissError() {
@@ -123,9 +274,11 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
                     me = session.user,
                     busy = false
                 )
+                remember(listOf(session.user))
                 refreshAll()
                 refreshStickerInventory()
                 startRealtime()
+                startBackgroundFeeds()
             }
             result.onFailure {
                 _state.value = _state.value.copy(
@@ -147,7 +300,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
         reconnectJob?.cancel()
         reconnectJob = null
         realtime?.close()
-        val stream = MessengerRealtime(BuildConfig.MESSENGER_API_BASE)
+        val stream = MessengerRealtime()
         realtime = stream
         stream.connect(
             sessionToken = token,
@@ -179,79 +332,150 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun onRealtimeEvent(eventName: String, payload: com.google.gson.JsonObject) {
-        val nestedMessage = payload.get("message")
-            ?.takeIf { it.isJsonObject }
-            ?.asJsonObject
-        val conversationId = payload.get("conversationId")
-            ?.takeIf { it.isJsonPrimitive }
-            ?.asString
-            ?.takeIf { it.isNotBlank() }
-            ?: nestedMessage?.get("conversationId")
-                ?.takeIf { it.isJsonPrimitive }
-                ?.asString
+        fun str(o: com.google.gson.JsonObject?, key: String): String? =
+            o?.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotBlank() }
+        val nestedMessage = payload.get("message")?.takeIf { it.isJsonObject }?.asJsonObject
+        val conversationId = str(payload, "conversationId") ?: str(nestedMessage, "conversationId")
+        val activeId = _state.value.activeConversation?.id
+        val isActive = conversationId != null && conversationId == activeId
 
         when (eventName) {
             "message" -> {
-                val sender = nestedMessage?.get("senderId")?.takeIf { it.isJsonPrimitive }?.asString
-                if (sender != null && sender != _state.value.me?.id && conversationId != _state.value.activeConversation?.id) {
-                    val name = nestedMessage.get("senderUsername")?.takeIf { it.isJsonPrimitive }?.asString
-                    val body = nestedMessage.get("body")?.takeIf { it.isJsonPrimitive }?.asString
-                    notifyMessage(getApplication(), name ?: "Новое сообщение", body ?: "Вложение")
-                }
-                val activeId = _state.value.activeConversation?.id
-                if (conversationId != null && conversationId == activeId) {
-                    refreshMessages()
-                    viewModelScope.launch {
-                        repository.markConversationRead(conversationId)
-                            .onFailure { _state.value = _state.value.copy(error = it.message) }
+                val message = app.rift.messenger.data.Parse.message(nestedMessage ?: payload, _state.value.me?.id)
+                val channelId = message?.channelId ?: str(payload, "channelId")
+                if (message != null) {
+                    remember(listOf(MessengerUser(id = message.senderId, username = message.senderUsername)))
+                    val mine = message.senderId != null && message.senderId == _state.value.me?.id
+                    val sameChannel = channelId == null || channelId == _state.value.selectedChannelId
+                    if (isActive && sameChannel) {
+                        val cur = _state.value
+                        // Заменяем «отправляется…» на настоящее сообщение, дубли по id не добавляем.
+                        val base = cur.messages.filterNot { it.pending && mine && it.body == message.body }
+                        val next = if (base.any { it.id == message.id }) base.map { if (it.id == message.id) message else it }
+                            else base + message
+                        _state.value = cur.copy(messages = next.sortedBy { it.createdAt ?: 0L },
+                            typing = cur.typing - (message.senderId ?: ""))
+                        if (!mine) viewModelScope.launch { repository.markConversationRead(conversationId!!) }
                     }
+                    if (!mine && !(isActive && sameChannel && appVisible)) notifyIncoming(conversationId, channelId, message)
                 }
-                refreshAll()
+                refreshConversationsQuietly()
             }
-            "message_deleted", "reaction" -> {
-                if (conversationId != null && conversationId == _state.value.activeConversation?.id) {
-                    refreshMessages()
-                }
-                refreshAll()
+            "message_deleted" -> {
+                val id = str(payload, "messageId") ?: str(payload, "id") ?: str(nestedMessage, "id")
+                if (isActive && id != null) {
+                    _state.value = _state.value.copy(messages = _state.value.messages.map {
+                        if (it.id == id) it.copy(deleted = true, body = null, attachment = null) else it
+                    })
+                } else if (isActive) refreshMessages()
             }
-            "conversation", "conversation_updated", "member_changed", "read" -> {
-                refreshAll()
-                if (conversationId != null && conversationId == _state.value.activeConversation?.id) {
-                    refreshMessages()
+            "reaction", "message_edited", "message_updated", "pin", "pins" -> {
+                if (isActive) {
+                    val updated = app.rift.messenger.data.Parse.message(nestedMessage, _state.value.me?.id)
+                    if (updated != null && _state.value.messages.any { it.id == updated.id }) {
+                        _state.value = _state.value.copy(messages = _state.value.messages.map { if (it.id == updated.id) updated else it })
+                    } else refreshMessages()
                 }
+            }
+            "typing" -> {
+                val userId = str(payload, "userId") ?: return
+                if (userId == _state.value.me?.id || !isActive) return
+                val channel = str(payload, "channelId")
+                if (channel != null && _state.value.selectedChannelId != null && channel != _state.value.selectedChannelId) return
+                str(payload, "username")?.let { remember(listOf(MessengerUser(id = userId, username = it))) }
+                _state.value = _state.value.copy(typing = _state.value.typing + (userId to System.currentTimeMillis()))
+                viewModelScope.launch {
+                    delay(6_000)
+                    val ts = _state.value.typing[userId] ?: return@launch
+                    if (System.currentTimeMillis() - ts >= 5_500) _state.value = _state.value.copy(typing = _state.value.typing - userId)
+                }
+            }
+            "presence", "activity" -> {
+                val userId = str(payload, "userId") ?: return
+                val prev = _state.value.people[userId]
+                val user = (prev ?: MessengerUser(id = userId)).copy(
+                    username = str(payload, "username") ?: prev?.username,
+                    presenceStatus = str(payload, "presenceStatus") ?: prev?.presenceStatus,
+                    lastSeenAt = app.rift.messenger.data.Parse.run { payload.time("lastSeenAt") } ?: System.currentTimeMillis()
+                )
+                _state.value = _state.value.copy(people = _state.value.people + (userId to user))
+                if (userId == _state.value.me?.id) _state.value = _state.value.copy(me = _state.value.me?.copy(presenceStatus = user.presenceStatus))
+            }
+            "read" -> refreshConversationsQuietly()
+            "conversation", "conversation_updated", "member_changed", "member_muted", "member_unmuted" -> {
+                val deleted = payload.get("deleted")?.takeIf { it.isJsonPrimitive }?.asBoolean == true
+                if (deleted && isActive) closeConversation()
+                refreshConversationsQuietly()
+                if (isActive && !deleted) reloadServerDetails(conversationId!!)
             }
             "channels" -> {
                 val active = _state.value.activeConversation
-                if (active != null && active.id == conversationId && active.peer == null) {
-                    viewModelScope.launch {
-                        repository.loadServerDetails(active.id).onSuccess { details ->
-                            _state.value = _state.value.copy(serverDetails = details)
-                        }.onFailure {
-                            _state.value = _state.value.copy(error = it.message)
-                        }
-                    }
-                }
-                refreshAll()
+                if (active != null && active.id == conversationId && active.peer == null) reloadServerDetails(active.id)
             }
-            "news", "news_created", "news_post", "post_published", "article", "announcement" -> {
-                val content = sequenceOf("news", "post", "article", "data")
-                    .mapNotNull { key -> payload.get(key)?.takeIf { it.isJsonObject }?.asJsonObject }
-                    .firstOrNull() ?: payload
-                fun textValue(vararg keys: String): String? = keys.firstNotNullOfOrNull { key ->
-                    content.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotBlank() }
-                }
-                val title = textValue("title", "name", "headline") ?: "Новая публикация"
-                val body = textValue("summary", "body", "content", "message")
-                    ?.replace(Regex("\\s+"), " ")
-                    ?.take(180)
-                    .orEmpty()
-                notifyMessage(getApplication(), "Новости: $title", body)
+            "social" -> viewModelScope.launch {
+                runCatching { app.rift.messenger.data.Social.refreshSnapshot() }
+                runCatching { checkFreshPosts() }
             }
-            "friend", "presence", "activity" -> refreshAll()
+            "news", "news_created", "news_post", "post_published", "article", "announcement" ->
+                viewModelScope.launch { runCatching { checkFreshPosts() } }
+            "friend" -> refreshAll()
+            "game_invite" -> {
+                val from = str(payload, "fromUsername") ?: str(payload, "username") ?: "Друг"
+                Notifications.show(getApplication(), Notifications.MESSAGES, from, "Приглашает в мир по сети", key = "invite_$from")
+            }
             "signal" -> viewModelScope.launch { voiceManager.handleSignal(payload) }
             "voice" -> viewModelScope.launch { voiceManager.handleVoiceEvent(payload) }
             "voice_mod" -> viewModelScope.launch { voiceManager.handleVoiceMod(payload) }
             else -> Unit
+        }
+    }
+
+    /** Видно ли приложение пользователю (ставит Activity). */
+    @Volatile var appVisible: Boolean = true
+
+    private fun notifyIncoming(conversationId: String?, channelId: String?, message: MessengerMessage) {
+        val st = _state.value
+        val conversation = st.conversations.firstOrNull { it.id == conversationId }
+        if (channelId != null && channelId in st.mutedChannels) return
+        val me = st.me
+        val body = message.body.orEmpty()
+        val myNames = listOfNotNull(me?.username, me?.nickname).map { "@" + it.lowercase() }
+        val lower = body.lowercase()
+        val mentioned = myNames.any { lower.contains(it) } || lower.contains("@everyone") || lower.contains("@here") ||
+            (message.replyTo?.senderId != null && message.replyTo.senderId == me?.id)
+        val direct = conversation?.isDirect == true || conversation == null && channelId == null
+        if (!direct && !mentioned) return
+        val sender = st.nameOf(message.senderId, message.senderUsername)
+        val title = if (direct) sender else sender + " · " + (conversation?.title ?: "сервер")
+        val text = when {
+            message.attachment != null && body.isBlank() -> if (message.attachment.isImage) "Изображение" else "Вложение: " + (message.attachment.name ?: "файл")
+            body.startsWith("[[sticker:") -> "Стикер"
+            else -> body.take(300)
+        }
+        Notifications.show(getApplication(), if (direct) Notifications.MESSAGES else Notifications.MENTIONS, title, text,
+            key = "conv_" + (conversationId ?: sender), conversationId = conversationId)
+    }
+
+    private var quietRefresh: Job? = null
+    private fun refreshConversationsQuietly() {
+        if (quietRefresh?.isActive == true) return
+        quietRefresh = viewModelScope.launch {
+            delay(350)
+            repository.loadConversations().onSuccess { list ->
+                _state.value = _state.value.copy(conversations = list)
+                remember(list.flatMap { it.members + listOfNotNull(it.peer) })
+            }
+        }
+    }
+
+    fun openConversationById(conversationId: String) {
+        val known = _state.value.conversations.firstOrNull { it.id == conversationId }
+        if (known != null) { openConversation(known); return }
+        viewModelScope.launch {
+            repository.loadConversations().onSuccess { list ->
+                _state.value = _state.value.copy(conversations = list)
+                list.firstOrNull { it.id == conversationId }?.let { openConversation(it) }
+            }
         }
     }
 
@@ -271,6 +495,13 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
                 outgoingRequests = friendsResult.getOrNull()?.outgoing.orEmpty(),
                 authenticated = !vault.readToken().isNullOrBlank()
             )
+            remember(
+                listOfNotNull(meResult.getOrNull()) +
+                    chatsResult.getOrNull().orEmpty().flatMap { it.members + listOfNotNull(it.peer) } +
+                    friendsResult.getOrNull()?.friends.orEmpty() +
+                    friendsResult.getOrNull()?.incoming.orEmpty() +
+                    friendsResult.getOrNull()?.outgoing.orEmpty()
+            )
             chatsResult.exceptionOrNull()?.let {
                 _state.value = _state.value.copy(error = it.message ?: "Не удалось загрузить переписки.")
             }
@@ -286,8 +517,13 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
             selectedChannelId = channelId,
             messages = emptyList(),
             loading = true,
-            error = null
+            error = null,
+            historyEnd = false,
+            typing = emptyMap(),
+            replyTo = null
         )
+        remember(conversation.members + listOfNotNull(conversation.peer))
+        if (conversation.unreadCount > 0) markRead(conversation.id)
         viewModelScope.launch {
             var chosenChannel = channelId
             if (!isDirect) {
@@ -298,10 +534,18 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
                     val defaultChannel = textChannels.firstOrNull { it.slug == "general" }
                         ?: textChannels.firstOrNull()
                     if (chosenChannel == null) chosenChannel = defaultChannel?.id
+                    remember(details.conversation.members)
                     _state.value = _state.value.copy(
                         serverDetails = details,
                         selectedChannelId = chosenChannel
                     )
+                    launch {
+                        repository.loadRoles(conversation.id).onSuccess { roles ->
+                            if (_state.value.activeConversation?.id == conversation.id)
+                                _state.value = _state.value.copy(serverRoles = roles.sortedByDescending { it.position })
+                        }
+                    }
+                    launch { runCatching { Social.loadServer(conversation.id) } }
                 }.onFailure {
                     _state.value = _state.value.copy(
                         error = it.message ?: "Не удалось загрузить каналы сообщества."
@@ -329,7 +573,10 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
         _state.value = _state.value.copy(
             selectedChannelId = channelId,
             messages = emptyList(),
-            loading = true
+            loading = true,
+            historyEnd = false,
+            typing = emptyMap(),
+            replyTo = null
         )
         viewModelScope.launch {
             repository.loadMessages(conversation.id, channelId).onSuccess { messages ->
@@ -714,12 +961,27 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
         val conversation = _state.value.activeConversation ?: return
         val value = text.trim()
         if (value.isEmpty()) return
+        val reply = replyToId ?: _state.value.replyTo?.id
+        val me = _state.value.me
+        val temp = MessengerMessage(
+            id = "pending-" + System.nanoTime(), senderId = me?.id, senderUsername = me?.username,
+            body = value, createdAt = System.currentTimeMillis(), replyToId = reply,
+            replyTo = _state.value.replyTo?.let { app.rift.messenger.data.MessageReply(it.id, it.senderId, it.senderUsername, it.body, it.deleted, it.attachment?.name) },
+            channelId = _state.value.selectedChannelId, pending = true
+        )
+        _state.value = _state.value.copy(messages = _state.value.messages + temp, replyTo = null)
         viewModelScope.launch {
-            _state.value = _state.value.copy(busy = true)
-            repository.send(conversation.id, value, _state.value.selectedChannelId, replyToId)
-                .onSuccess { refreshMessages() }
-                .onFailure { _state.value = _state.value.copy(error = it.message) }
-            _state.value = _state.value.copy(busy = false)
+            repository.send(conversation.id, value, _state.value.selectedChannelId, reply)
+                .onSuccess { sent ->
+                    val cur = _state.value
+                    _state.value = cur.copy(messages = cur.messages.filterNot { it.id == temp.id }.let { list ->
+                        if (sent != null && list.none { it.id == sent.id }) (list + sent).sortedBy { it.createdAt ?: 0L } else list
+                    })
+                    if (sent == null) refreshMessages()
+                }
+                .onFailure {
+                    _state.value = _state.value.copy(error = it.message, messages = _state.value.messages.filterNot { m -> m.id == temp.id })
+                }
         }
     }
 
@@ -822,6 +1084,31 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun joinPublicServer(conversationId: String) {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, error = null)
+            repository.joinPublicConversation(conversationId).onSuccess { conv ->
+                _state.value = _state.value.copy(busy = false)
+                refreshAll()
+                openConversation(conv)
+            }.onFailure { _state.value = _state.value.copy(busy = false, error = it.message ?: "Не удалось вступить на сервер.") }
+        }
+    }
+
+    fun blockUser(userId: String) {
+        viewModelScope.launch {
+            repository.blockUser(userId).onSuccess { refreshAll() }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+        }
+    }
+
+    fun reportUser(userId: String, reason: String = "Нарушение правил") {
+        viewModelScope.launch {
+            repository.sendReport(reason = reason, targetType = "user", targetId = userId, conversationId = _state.value.activeConversation?.id)
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+        }
+    }
+
     fun editMessage(messageId: String, text: String) {
         val conversation = _state.value.activeConversation ?: return
         viewModelScope.launch {
@@ -834,6 +1121,17 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
     fun react(messageId: String, emoji: String) {
         val conversation = _state.value.activeConversation ?: return
         viewModelScope.launch {
+            _state.value = _state.value.copy(messages = _state.value.messages.map { m ->
+                if (m.id != messageId) m else {
+                    val existing = m.reactions.firstOrNull { it.emoji == emoji }
+                    val next = when {
+                        existing == null -> m.reactions + app.rift.messenger.data.MessageReaction(emoji, 1, true)
+                        existing.me -> m.reactions.mapNotNull { if (it.emoji == emoji) it.copy(count = it.count - 1, me = false).takeIf { r -> r.count > 0 } else it }
+                        else -> m.reactions.map { if (it.emoji == emoji) it.copy(count = it.count + 1, me = true) else it }
+                    }
+                    m.copy(reactions = next)
+                }
+            })
             repository.react(conversation.id, messageId, emoji)
                 .onSuccess { refreshMessages() }
                 .onFailure { _state.value = _state.value.copy(error = it.message) }
@@ -932,8 +1230,15 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
     private fun refreshMessages() {
         val active = _state.value.activeConversation ?: return
         viewModelScope.launch {
-            repository.loadMessages(active.id, _state.value.selectedChannelId).onSuccess { items ->
-                _state.value = _state.value.copy(messages = items.sortedBy { it.createdAt ?: 0L })
+            val channel = _state.value.selectedChannelId
+            repository.loadMessages(active.id, channel).onSuccess { items ->
+                val cur = _state.value
+                if (cur.activeConversation?.id != active.id || cur.selectedChannelId != channel) return@onSuccess
+                val fresh = items.associateBy { it.id }
+                val newest = items.minOfOrNull { it.createdAt ?: 0L } ?: 0L
+                // Старые подгруженные страницы сохраняем, свежую часть берём с сервера.
+                val older = cur.messages.filter { (it.createdAt ?: 0L) < newest && it.id !in fresh && !it.pending }
+                _state.value = cur.copy(messages = (older + items).sortedBy { it.createdAt ?: 0L })
             }
         }
     }
@@ -942,6 +1247,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
         if (_state.value.isRecording) stopVoiceRecording(send = false)
         if (voiceManagerDelegate.isInitialized()) voiceManager.resetSession()
         reconnectJob?.cancel()
+        feedsJob?.cancel()
         realtime?.close()
         realtime = null
         repository.signOut()

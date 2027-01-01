@@ -14,43 +14,52 @@ class MessengerRepository(
 ) {
     private val gson = Gson()
 
+    /** id текущего пользователя — для флага «моя реакция». */
+    @Volatile var meId: String? = null
+
     suspend fun createMessengerSession(
         minecraftAccessToken: String,
-        skinUrl: String? = null
+        skinUrl: String? = null,
+        provider: String = "msa"
     ): Result<SessionResponse> = runCatching {
         require(minecraftAccessToken.isNotBlank()) { "Пустой токен Minecraft Services" }
         tokenVault.clear()
         val response = api.createSession(
-            SessionRequest(provider = "msa", accessToken = minecraftAccessToken, skinUrl = skinUrl)
+            SessionRequest(provider = provider, accessToken = minecraftAccessToken, skinUrl = skinUrl)
         )
-        check(response.isSuccessful) { "MC-Messenger отклонил авторизацию: HTTP " + response.code() }
+        check(response.isSuccessful) {
+            val detail = runCatching { response.errorBody()?.string() }.getOrNull()?.let { errorText(it) }
+            "MC-Messenger отклонил авторизацию: HTTP " + response.code() + (detail?.let { " — $it" } ?: "")
+        }
         val root = response.body()?.asJsonObjectOrNull()
             ?: error("Сервер вернул пустой ответ авторизации")
         val token = root.get("token")?.asString.orEmpty()
         require(token.isNotBlank()) { "Сервер MC-Messenger не вернул токен сессии" }
         val userJson = root.get("user") ?: error("В ответе нет профиля пользователя")
-        val user = gson.fromJson(userJson, MessengerUser::class.java)
+        val user = Parse.user(userJson) ?: error("Пустой профиль")
         tokenVault.saveToken(token)
+        tokenVault.provider = provider
+        meId = user.id
         SessionResponse(token, user)
     }
 
     suspend fun loadMe(): Result<MessengerUser> = apiCall {
         val root = requireJsonObject(api.getMe())
         val userJson = root.get("user") ?: root
-        gson.fromJson(userJson, MessengerUser::class.java)
+        (Parse.user(userJson) ?: error("Пустой профиль")).also { meId = it.id }
     }
 
     suspend fun loadConversations(): Result<List<Conversation>> = apiCall {
         val body = requireJson(api.getConversations())
         val array = body.arrayAt("conversations") ?: body.asJsonArrayOrNull()
             ?: error("Ответ списка переписок имеет неизвестный формат")
-        array.mapNotNull { runCatching { gson.fromJson(it, Conversation::class.java) }.getOrNull() }
+        array.mapNotNull { runCatching { Parse.conversation(it, meId) ?: error("Пустая переписка") }.getOrNull() }
     }
 
     suspend fun openDm(userId: String): Result<Conversation> = apiCall {
         val root = requireJsonObject(api.openDirectMessage(mapOf("userId" to userId)))
         val data = root.get("conversation") ?: root
-        gson.fromJson(data, Conversation::class.java)
+        Parse.conversation(data, meId) ?: error("Пустая переписка")
     }
 
     suspend fun markConversationRead(conversationId: String): Result<Unit> = apiCall {
@@ -64,22 +73,7 @@ class MessengerRepository(
         before: Long? = null
     ): Result<List<MessengerMessage>> = apiCall {
         val body = requireJson(api.getMessages(conversationId, before = before, channelId = channelId))
-        val root = body.asJsonObjectOrNull()
-        val nestedData = root?.get("data")
-        val nestedObject = nestedData?.asJsonObjectOrNull()
-        val array = body.arrayAt("messages")
-            ?: nestedObject?.get("messages")?.asJsonArrayOrNull()
-            ?: nestedData?.asJsonArrayOrNull()
-            ?: root?.get("items")?.asJsonArrayOrNull()
-            ?: body.asJsonArrayOrNull()
-            ?: error("Ответ истории сообщений имеет неизвестный формат")
-        array.mapNotNull { item ->
-            runCatching {
-                if (!item.isJsonObject) return@runCatching null
-                gson.fromJson(item, MessengerMessage::class.java)
-                    ?.takeIf { message -> message.id?.isNotBlank() == true }
-            }.getOrNull()
-        }.distinctBy { it.id }
+        Parse.messages(body, meId)
     }
 
     suspend fun send(
@@ -98,7 +92,7 @@ class MessengerRepository(
         )
         val node = response.get("message") ?: response
         if (node.isJsonObject && node.asJsonObject.has("id")) {
-            gson.fromJson(node, MessengerMessage::class.java)
+            Parse.message(node, meId)
         } else null
     }
 
@@ -131,7 +125,7 @@ class MessengerRepository(
         val root = requireJsonObject(api.getFriends())
         fun parse(name: String): List<MessengerUser> =
             root.get(name)?.asJsonArrayOrNull()?.mapNotNull {
-                runCatching { gson.fromJson(it, MessengerUser::class.java) }.getOrNull()
+                runCatching { Parse.user(it) ?: error("Пустой профиль") }.getOrNull()
             }.orEmpty()
         FriendList(parse("friends"), parse("incoming"), parse("outgoing"))
     }
@@ -139,7 +133,7 @@ class MessengerRepository(
     suspend fun searchUsers(query: String): Result<List<MessengerUser>> = apiCall {
         val body = requireJson(api.searchUsers(query.trim(), 5))
         val array = body.arrayAt("users") ?: body.asJsonArrayOrNull() ?: JsonArray()
-        array.mapNotNull { runCatching { gson.fromJson(it, MessengerUser::class.java) }.getOrNull() }
+        array.mapNotNull { runCatching { Parse.user(it) ?: error("Пустой профиль") }.getOrNull() }
     }
 
     suspend fun sendFriendRequest(username: String): Result<Unit> = apiCall {
@@ -213,7 +207,7 @@ class MessengerRepository(
         require(query.isNotBlank()) { "Укажи поисковый запрос." }
         val root = requireJsonObject(api.searchMessages(conversationId, query.trim(), channelId))
         root.get("messages")?.asJsonArrayOrNull()?.mapNotNull {
-            runCatching { gson.fromJson(it, MessengerMessage::class.java) }.getOrNull()
+            runCatching { Parse.message(it, meId) }.getOrNull()
         }.orEmpty()
     }
 
@@ -223,7 +217,7 @@ class MessengerRepository(
     ): Result<List<MessengerMessage>> = apiCall {
         val root = requireJsonObject(api.getPinnedMessages(conversationId, channelId))
         root.get("messages")?.asJsonArrayOrNull()?.mapNotNull {
-            runCatching { gson.fromJson(it, MessengerMessage::class.java) }.getOrNull()
+            runCatching { Parse.message(it, meId) }.getOrNull()
         }.orEmpty()
     }
 
@@ -233,7 +227,7 @@ class MessengerRepository(
             api.createGroup(mapOf("title" to title.trim().take(64), "memberIds" to memberIds, "kind" to "group"))
         )
         val conversation = response.get("conversation") ?: error("Сервер не вернул группу.")
-        gson.fromJson(conversation, Conversation::class.java)
+        Parse.conversation(conversation, meId) ?: error("Пустая переписка")
     }
 
     suspend fun createInvite(
@@ -251,25 +245,25 @@ class MessengerRepository(
     suspend fun joinInvite(token: String): Result<Conversation> = apiCall {
         val root = requireJsonObject(api.joinInvite(token))
         val conversation = root.get("conversation") ?: error("Приглашение не вернуло сервер.")
-        gson.fromJson(conversation, Conversation::class.java)
+        Parse.conversation(conversation, meId) ?: error("Пустая переписка")
     }
 
     suspend fun joinPublicConversation(conversationId: String): Result<Conversation> = apiCall {
         val root = requireJsonObject(api.joinPublicConversation(conversationId))
         val conversation = root.get("conversation") ?: error("Сервер не вернул сообщество.")
-        gson.fromJson(conversation, Conversation::class.java)
+        Parse.conversation(conversation, meId) ?: error("Пустая переписка")
     }
 
     suspend fun loadRoles(conversationId: String): Result<List<ServerRole>> = apiCall {
         val root = requireJsonObject(api.getRoles(conversationId))
         root.get("roles")?.asJsonArrayOrNull()?.mapNotNull {
-            runCatching { gson.fromJson(it, ServerRole::class.java) }.getOrNull()
+            runCatching { Parse.role(it) ?: error("Пустая роль") }.getOrNull()
         }.orEmpty()
     }
 
     suspend fun createRole(conversationId: String, body: Map<String, Any?>): Result<ServerRole> = apiCall {
         val root = requireJsonObject(api.createRole(conversationId, body))
-        gson.fromJson(root.get("role") ?: root, ServerRole::class.java)
+        Parse.role(root.get("role") ?: root) ?: error("Пустая роль")
     }
 
     suspend fun updateRole(
@@ -278,7 +272,7 @@ class MessengerRepository(
         body: Map<String, Any?>
     ): Result<ServerRole> = apiCall {
         val root = requireJsonObject(api.updateRole(conversationId, roleId, body))
-        gson.fromJson(root.get("role") ?: root, ServerRole::class.java)
+        Parse.role(root.get("role") ?: root) ?: error("Пустая роль")
     }
 
     suspend fun deleteRole(conversationId: String, roleId: String): Result<Unit> = apiCall {
@@ -299,12 +293,17 @@ class MessengerRepository(
     suspend fun loadBlockedUsers(): Result<List<MessengerUser>> = apiCall {
         val root = requireJsonObject(api.getBlockedUsers())
         (root.get("users") ?: root.get("blocked"))?.asJsonArrayOrNull()?.mapNotNull {
-            runCatching { gson.fromJson(it, MessengerUser::class.java) }.getOrNull()
+            runCatching { Parse.user(it) ?: error("Пустой профиль") }.getOrNull()
         }.orEmpty()
     }
 
     suspend fun removeFriend(userId: String): Result<Unit> = apiCall {
         requireJson(api.removeFriend(userId))
+        Unit
+    }
+
+    suspend fun blockUser(userId: String): Result<Unit> = apiCall {
+        requireJson(api.blockUser(userId))
         Unit
     }
 
@@ -426,13 +425,13 @@ class MessengerRepository(
             body["user_limit"] = 0
         }
         val root = requireJsonObject(api.createChannel(conversationId, body))
-        gson.fromJson(root.get("channel") ?: root, Channel::class.java)
+        Parse.channel(root.get("channel") ?: root) ?: error("Пустой канал")
     }
 
     suspend fun createCategory(conversationId: String, name: String): Result<ChannelCategory> = apiCall {
         require(name.isNotBlank()) { "Укажи название категории." }
         val root = requireJsonObject(api.createCategory(conversationId, mapOf("name" to name.trim().take(64))))
-        gson.fromJson(root.get("category") ?: root, ChannelCategory::class.java)
+        Parse.category(root.get("category") ?: root) ?: error("Пустая категория")
     }
 
     suspend fun kickMember(conversationId: String, userId: String): Result<Unit> = apiCall {
@@ -484,26 +483,35 @@ class MessengerRepository(
     suspend fun loadProfile(userId: String): Result<MessengerUser> = apiCall {
         val root = requireJsonObject(api.getUserProfile(userId))
         val user = root.get("user") ?: root
-        gson.fromJson(user, MessengerUser::class.java)
+        Parse.user(user) ?: error("Пустой профиль")
     }
 
     suspend fun loadServerDetails(conversationId: String): Result<ServerDetails> = apiCall {
         val conversationRoot = requireJsonObject(api.getConversation(conversationId))
         val rawConversation = conversationRoot.get("conversation") ?: conversationRoot
-        val conversation = gson.fromJson(rawConversation, Conversation::class.java)
+        val conversation = Parse.conversation(rawConversation, meId) ?: error("Пустая переписка")
         val channelsRoot = requireJsonObject(api.getChannels(conversationId))
         val rawChannels = channelsRoot.get("channels")?.asJsonArrayOrNull() ?: JsonArray()
         val rawCategories = channelsRoot.get("categories")?.asJsonArrayOrNull() ?: JsonArray()
         val channels = rawChannels.mapNotNull {
-            runCatching { gson.fromJson(it, Channel::class.java) }.getOrNull()
+            runCatching { Parse.channel(it) ?: error("Пустой канал") }.getOrNull()
         }
         val categories = rawCategories.mapNotNull {
-            runCatching { gson.fromJson(it, ChannelCategory::class.java) }.getOrNull()
+            runCatching { Parse.category(it) ?: error("Пустая категория") }.getOrNull()
         }
         ServerDetails(conversation, ServerChannels(channels, categories))
     }
 
-    fun signOut() = tokenVault.clear()
+    suspend fun sendTyping(conversationId: String, channelId: String?): Result<Unit> = apiCall {
+        api.sendTyping(conversationId, channelId?.let { mapOf("channelId" to it) } ?: emptyMap())
+        Unit
+    }
+
+    fun signOut() {
+        tokenVault.clear()
+        meId = null
+        Social.clear()
+    }
 
     private suspend fun <T> apiCall(block: suspend () -> T): Result<T> = runCatching { block() }
 
@@ -512,7 +520,10 @@ class MessengerRepository(
             if (response.code() == 401) {
                 tokenVault.clear()
                 "Сессия MC-Messenger истекла. Войдите снова."
-            } else "Ошибка MC-Messenger: HTTP " + response.code()
+            } else {
+                val detail = runCatching { response.errorBody()?.string() }.getOrNull()?.let { errorText(it) }
+                "Ошибка MC-Messenger: HTTP " + response.code() + (detail?.let { " — $it" } ?: "")
+            }
         }
         return response.body() ?: error("Пустой ответ MC-Messenger")
     }
@@ -531,3 +542,13 @@ private fun JsonElement.asJsonArrayOrNull(): JsonArray? =
 
 private fun JsonElement.arrayAt(key: String): JsonArray? =
     asJsonObjectOrNull()?.get(key)?.asJsonArrayOrNull()
+
+/** Достаёт понятный текст ошибки из тела ответа {error|message}. */
+internal fun errorText(raw: String): String? {
+    val text = raw.trim()
+    if (text.isEmpty()) return null
+    return runCatching {
+        val o = com.google.gson.JsonParser.parseString(text).asJsonObject
+        (o.get("message") ?: o.get("error"))?.takeIf { it.isJsonPrimitive }?.asString
+    }.getOrNull() ?: text.take(160).takeIf { !it.startsWith("<") }
+}

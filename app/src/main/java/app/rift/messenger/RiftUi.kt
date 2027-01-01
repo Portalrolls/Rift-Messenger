@@ -1,0 +1,391 @@
+package app.rift.messenger
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.rift.messenger.data.Faces
+import app.rift.messenger.data.GuildTag
+import app.rift.messenger.data.HeadTransformation
+import app.rift.messenger.data.MessengerUser
+import app.rift.messenger.data.Social
+import app.rift.messenger.data.mcAsset
+import app.rift.messenger.data.resolveMessengerAssetUrl
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.transformations
+import coil3.size.Size
+
+// Палитра MC-Messenger (тёмная, без свечений и градиентов).
+internal val RiftBg = Color(0xFF121316)
+internal val RiftPanel = Color(0xFF1C1D21)
+internal val RiftPanelRaised = Color(0xFF2B2D32)
+internal val RiftPanelSoft = Color(0xFF232428)
+internal val RiftText = Color(0xFFF2F3F5)
+internal val RiftMuted = Color(0xFF949BA4)
+internal val RiftFaint = Color(0xFF6D727A)
+internal val RiftRed get() = RiftPrefs.accent
+internal val RiftBlue = Color(0xFF3BA5EC)
+internal val RiftOnline = Color(0xFF3BA55D)
+internal val RiftIdle = Color(0xFFF0B232)
+internal val RiftDnd = Color(0xFFED4245)
+internal val RiftBorder = Color(0xFF26272C)
+internal val RiftMention = Color(0xFFF0B232)
+
+internal val Nekst = FontFamily(
+    Font(R.font.nekst_regular, FontWeight.Normal),
+    Font(R.font.nekst_medium, FontWeight.Medium),
+    Font(R.font.nekst_semibold, FontWeight.SemiBold),
+    Font(R.font.nekst_bold, FontWeight.Bold)
+)
+
+internal val RiftType = Typography().run {
+    copy(
+        headlineSmall = headlineSmall.copy(fontFamily = Nekst),
+        titleLarge = titleLarge.copy(fontFamily = Nekst),
+        titleMedium = titleMedium.copy(fontFamily = Nekst),
+        titleSmall = titleSmall.copy(fontFamily = Nekst),
+        bodyLarge = bodyLarge.copy(fontFamily = Nekst),
+        bodyMedium = bodyMedium.copy(fontFamily = Nekst),
+        bodySmall = bodySmall.copy(fontFamily = Nekst),
+        labelLarge = labelLarge.copy(fontFamily = Nekst),
+        labelMedium = labelMedium.copy(fontFamily = Nekst),
+        labelSmall = labelSmall.copy(fontFamily = Nekst)
+    )
+}
+
+/** SVG/PNG из assets/mc (иконки MC-Messenger). */
+@Composable
+internal fun McIcon(path: String, size: Dp, modifier: Modifier = Modifier, tint: Color? = null, description: String? = null) {
+    AsyncImage(
+        model = mcAsset(path),
+        contentDescription = description,
+        modifier = modifier.size(size),
+        contentScale = ContentScale.Fit,
+        colorFilter = tint?.let { ColorFilter.tint(it) }
+    )
+}
+
+internal fun presenceColor(user: MessengerUser?): Color = when {
+    user == null -> RiftFaint
+    !user.isOnline -> RiftFaint
+    user.presenceStatus == "idle" || user.presenceStatus == "away" -> RiftIdle
+    user.presenceStatus == "dnd" || user.presenceStatus == "busy" -> RiftDnd
+    else -> RiftOnline
+}
+
+internal fun presenceLabel(user: MessengerUser?): String = when {
+    user == null -> "Не в сети"
+    user.isBot -> "В сети"
+    !user.isOnline -> "Не в сети"
+    user.presenceStatus == "idle" || user.presenceStatus == "away" -> "Отошёл"
+    user.presenceStatus == "dnd" || user.presenceStatus == "busy" -> "Не беспокоить"
+    else -> "В сети"
+}
+
+/** Лицо игрока: скин → голова 8×8 со шлемом; бот и картинка — как есть. */
+@Composable
+internal fun FaceAvatar(
+    user: MessengerUser?,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    name: String? = null,
+    showStatus: Boolean = false,
+    shape: Shape = RoundedCornerShape(size * 0.2f)
+) {
+    val quick = remember(user?.id, user?.skinUrl, user?.avatarUrl) { Faces.quick(user) }
+    val face by produceState(quick, user?.id, user?.skinUrl, user?.avatarUrl, user?.uuid) {
+        if (quick == null && user != null) value = runCatching { Faces.resolve(user) }.getOrNull()
+    }
+    val context = LocalContext.current
+    Box(modifier.size(size)) {
+        Box(
+            Modifier.fillMaxSize().clip(shape).background(RiftPanelRaised),
+            contentAlignment = Alignment.Center
+        ) {
+            val label = name ?: user?.shownName ?: "?"
+            if (face == null) {
+                Text(label.firstOrNull()?.uppercase() ?: "?", color = RiftMuted, fontWeight = FontWeight.Bold,
+                    fontSize = (size.value * 0.4f).sp)
+            }
+            face?.let { f ->
+                val request = remember(f) {
+                    ImageRequest.Builder(context).data(f.url).size(Size.ORIGINAL).apply {
+                        if (f.crop) transformations(HeadTransformation())
+                    }.build()
+                }
+                AsyncImage(
+                    model = request,
+                    contentDescription = label,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                    filterQuality = androidx.compose.ui.graphics.FilterQuality.None
+                )
+            }
+        }
+        if (showStatus) {
+            val dot = (size.value * 0.32f).coerceIn(9f, 14f).dp
+            Box(
+                Modifier.size(dot).align(Alignment.BottomEnd).offset(x = 2.dp, y = 2.dp)
+                    .clip(CircleShape).background(RiftBg).padding(2.dp).clip(CircleShape)
+                    .background(presenceColor(user))
+            )
+        }
+    }
+}
+
+/** Картинка сервера/канала/обложки с буквой-заглушкой. */
+@Composable
+internal fun ImageAvatar(url: String?, label: String, size: Dp, modifier: Modifier = Modifier, shape: Shape = RoundedCornerShape(size * 0.28f)) {
+    Box(modifier.size(size).clip(shape).background(RiftPanelRaised), contentAlignment = Alignment.Center) {
+        val abs = url?.takeIf { it.isNotBlank() }?.let { resolveMessengerAssetUrl(it) }
+        if (abs.isNullOrBlank()) {
+            Text(label.trim().firstOrNull()?.uppercase() ?: "?", color = RiftText, fontWeight = FontWeight.Bold,
+                fontSize = (size.value * 0.4f).sp)
+        } else {
+            AsyncImage(model = abs, contentDescription = label, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        }
+    }
+}
+
+@Composable
+internal fun VerifiedMark(size: Dp = 14.dp) = McIcon("icons/verify.svg", size, description = "Подтверждён")
+
+@Composable
+internal fun BotChip() {
+    Box(
+        Modifier.clip(RoundedCornerShape(4.dp)).background(Color(0xFF5865F2)).padding(horizontal = 3.dp, vertical = 1.dp),
+        contentAlignment = Alignment.Center
+    ) { McIcon("newchatV2/Bot.svg", 11.dp, tint = Color.White, description = "Бот") }
+}
+
+/** Тег сервера (гильдии) рядом с ником: иконка + короткое имя. */
+@Composable
+internal fun TagChip(tag: GuildTag, modifier: Modifier = Modifier, large: Boolean = false) {
+    Row(
+        modifier.clip(RoundedCornerShape(5.dp)).background(RiftPanelRaised)
+            .padding(horizontal = if (large) 7.dp else 5.dp, vertical = if (large) 3.dp else 1.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        McIcon(tag.iconUrl.removePrefix("file:///android_asset/mc/"), if (large) 14.dp else 11.dp, tint = null)
+        Spacer(Modifier.width(3.dp))
+        Text(tag.name, color = RiftText,
+            fontSize = if (large) 12.sp else 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+/** Ник + галочка + бот + тег. */
+@Composable
+internal fun NameLine(
+    user: MessengerUser?,
+    name: String,
+    modifier: Modifier = Modifier,
+    color: Color = RiftText,
+    fontSize: TextUnit = 14.sp,
+    showTag: Boolean = true,
+    trailing: @Composable RowScope.() -> Unit = {}
+) {
+    val socialUsers by Social.users.collectAsState()
+    val tag = remember(socialUsers, user?.id) { Social.visibleTag(user?.id) }
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Text(name, color = color, fontSize = fontSize, fontWeight = FontWeight.Bold, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        if (user?.verified == true) { Spacer(Modifier.width(4.dp)); VerifiedMark((fontSize.value + 1).dp) }
+        if (user?.isBot == true) { Spacer(Modifier.width(4.dp)); BotChip() }
+        if (showTag && tag != null) { Spacer(Modifier.width(5.dp)); TagChip(tag) }
+        trailing()
+    }
+}
+
+/** Долгое нажатие = правый клик на ПК; с тактильным откликом. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun Modifier.pressable(onClick: () -> Unit, onLongClick: (() -> Unit)? = null): Modifier {
+    val haptic = LocalHapticFeedback.current
+    return this.combinedClickable(
+        interactionSource = remember { MutableInteractionSource() },
+        indication = androidx.compose.material3.ripple(),
+        onClick = onClick,
+        onLongClick = onLongClick?.let { action -> { haptic.performHapticFeedback(HapticFeedbackType.LongPress); action() } }
+    )
+}
+
+internal data class SheetAction(
+    val label: String,
+    val icon: String? = null,
+    val danger: Boolean = false,
+    val subtitle: String? = null,
+    val dividerBefore: Boolean = false,
+    val onClick: () -> Unit
+)
+
+/** Контекстное меню в стиле MC-Messenger: нижняя панель внутри приложения. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ActionSheet(
+    title: String? = null,
+    actions: List<SheetAction>,
+    onDismiss: () -> Unit,
+    header: (@Composable ColumnScope.() -> Unit)? = null
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = RiftPanel,
+        contentColor = RiftText,
+        dragHandle = { Box(Modifier.padding(top = 8.dp, bottom = 6.dp).size(36.dp, 4.dp).clip(CircleShape).background(RiftPanelRaised)) },
+        contentWindowInsets = { WindowInsets.navigationBars }
+    ) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 10.dp).padding(bottom = 10.dp)) {
+            header?.invoke(this)
+            if (title != null) {
+                Text(title, color = RiftMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            actions.forEach { action ->
+                if (action.dividerBefore) HorizontalDivider(Modifier.padding(vertical = 4.dp, horizontal = 8.dp), color = RiftBorder)
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                        .clickable { onDismiss(); action.onClick() }
+                        .padding(horizontal = 10.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (action.icon != null) {
+                        McIcon(action.icon, 18.dp, tint = if (action.danger) RiftDnd else RiftText)
+                        Spacer(Modifier.width(12.dp))
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(action.label, color = if (action.danger) RiftDnd else RiftText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        action.subtitle?.let { Text(it, color = RiftMuted, fontSize = 11.sp) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SectionLabel(text: String, modifier: Modifier = Modifier, color: Color = RiftMuted) {
+    Text(text.uppercase(), color = color, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.3.sp,
+        modifier = modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+}
+
+@Composable
+internal fun RiftSearchBox(value: String, onChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier) {
+    Row(
+        modifier.fillMaxWidth().height(38.dp).clip(RoundedCornerShape(8.dp)).background(RiftBg).padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        McIcon("newchatV2/search16.svg", 15.dp, tint = RiftMuted)
+        Spacer(Modifier.width(8.dp))
+        BasicTextField(
+            value = value, onValueChange = onChange, singleLine = true,
+            textStyle = MaterialTheme.typography.bodyMedium.copy(color = RiftText, fontSize = 13.sp),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(RiftText),
+            modifier = Modifier.weight(1f),
+            decorationBox = { inner ->
+                Box { if (value.isEmpty()) Text(placeholder, color = RiftFaint, fontSize = 13.sp, maxLines = 1); inner() }
+            }
+        )
+    }
+}
+
+@Composable
+internal fun PillButton(text: String, modifier: Modifier = Modifier, primary: Boolean = false, danger: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+    val bg = when { !enabled -> RiftPanelRaised.copy(alpha = 0.5f); primary -> RiftRed; danger -> RiftDnd; else -> RiftPanelRaised }
+    Box(
+        modifier.clip(RoundedCornerShape(8.dp)).background(bg).clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) { Text(text, color = if (enabled) Color.White else RiftMuted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
+}
+
+private val mentionRegex = Regex("@[\\p{L}0-9_.\\-]{2,32}|https?://[^\\s]+|\\*\\*[^*]+\\*\\*|\\|\\|[^|]+\\|\\||`[^`]+`")
+
+/** Текст сообщения: подсветка @упоминаний, ссылок, **жирного**, `кода`. */
+internal fun richText(body: String, myNames: Set<String>): AnnotatedString = buildAnnotatedString {
+    var last = 0
+    for (m in mentionRegex.findAll(body)) {
+        append(body.substring(last, m.range.first))
+        val t = m.value
+        when {
+            t.startsWith("@") -> {
+                val mine = t.drop(1).lowercase() in myNames || t == "@everyone" || t == "@here"
+                withStyle(SpanStyle(color = if (mine) RiftMention else Color(0xFFC9CDFB), background = (if (mine) RiftMention else Color(0xFF5865F2)).copy(alpha = 0.18f), fontWeight = FontWeight.SemiBold)) { append(t) }
+            }
+            t.startsWith("http") -> {
+                pushStringAnnotation("url", t)
+                withStyle(SpanStyle(color = RiftBlue, textDecoration = TextDecoration.Underline)) { append(t) }
+                pop()
+            }
+            t.startsWith("**") -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(t.removeSurrounding("**")) }
+            t.startsWith("||") -> withStyle(SpanStyle(background = RiftPanelRaised, color = RiftPanelRaised)) { append(t.removeSurrounding("||")) }
+            t.startsWith("`") -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = RiftBg)) { append(t.removeSurrounding("`")) }
+            else -> append(t)
+        }
+        last = m.range.last + 1
+    }
+    append(body.substring(last))
+}
+
+@Composable
+internal fun EmptyState(title: String, subtitle: String? = null, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(title, color = RiftText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        subtitle?.let { Spacer(Modifier.height(4.dp)); Text(it, color = RiftMuted, fontSize = 12.sp) }
+    }
+}
+
+internal fun formatStamp(ms: Long?): String {
+    if (ms == null || ms <= 0) return ""
+    val d = java.util.Calendar.getInstance().apply { timeInMillis = ms }
+    val now = java.util.Calendar.getInstance()
+    val time = java.text.SimpleDateFormat("HH:mm", java.util.Locale("ru")).format(java.util.Date(ms))
+    return when {
+        d.get(java.util.Calendar.YEAR) == now.get(java.util.Calendar.YEAR) && d.get(java.util.Calendar.DAY_OF_YEAR) == now.get(java.util.Calendar.DAY_OF_YEAR) -> "Сегодня в $time"
+        else -> java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale("ru")).format(java.util.Date(ms))
+    }
+}
+
+internal fun formatDay(ms: Long): String =
+    java.text.SimpleDateFormat("d MMMM yyyy 'г.'", java.util.Locale("ru")).format(java.util.Date(ms))
+
+internal fun parseColor(hex: String?, fallback: Color = RiftText): Color {
+    val h = hex?.trim()?.removePrefix("#") ?: return fallback
+    return runCatching { Color(0xFF000000 or h.take(6).toLong(16)) }.getOrDefault(fallback)
+}
