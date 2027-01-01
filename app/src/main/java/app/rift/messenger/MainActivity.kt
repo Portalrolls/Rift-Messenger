@@ -908,7 +908,16 @@ private fun ConversationRow(
             .padding(horizontal = 16.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        RiftAvatar(url = avatar, label = name, size = 48.dp)
+        if (avatar.isNullOrBlank() && conversation.type != "dm") {
+            Box(
+                Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(RiftPanelRaised),
+                contentAlignment = Alignment.Center
+            ) {
+                RiftSvgIcon(R.raw.upstream_worlds, "Сообщество", 23.dp)
+            }
+        } else {
+            RiftAvatar(url = avatar, label = name, size = 48.dp)
+        }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(name, color = RiftText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -977,6 +986,8 @@ private fun ChatScreen(
     var emojiExpanded by remember { mutableStateOf(false) }
     var stickerExpanded by remember { mutableStateOf(false) }
     var stickerCatalogExpanded by remember { mutableStateOf(false) }
+    var linkDialog by remember { mutableStateOf(false) }
+    var linkValue by remember(conversation.id) { mutableStateOf("") }
     var callInfo by remember { mutableStateOf(false) }
     var showChannels by remember { mutableStateOf(false) }
     var showMembers by remember { mutableStateOf(false) }
@@ -1193,6 +1204,13 @@ private fun ChatScreen(
                     }
                 }
             }
+            IconButton(
+                onClick = { linkDialog = true },
+                modifier = Modifier.size(34.dp)
+            ) {
+                RiftSvgIcon(R.raw.upstream_composer_link, "Добавить ссылку", 18.dp)
+            }
+
             Box {
                 IconButton(onClick = { stickerExpanded = true }, modifier = Modifier.size(36.dp)) {
                     RiftSvgIcon(R.raw.upstream_composer_sticker, "Стикеры", 19.dp)
@@ -1347,6 +1365,42 @@ private fun ChatScreen(
                 TextButton(onClick = { stickerCatalogExpanded = false }) {
                     Text("Готово", color = RiftRed)
                 }
+            },
+            containerColor = RiftPanel
+        )
+    }
+
+    if (linkDialog) {
+        AlertDialog(
+            onDismissRequest = { linkDialog = false },
+            title = { Text("Добавить ссылку", color = RiftText) },
+            text = {
+                OutlinedTextField(
+                    value = linkValue,
+                    onValueChange = { linkValue = it },
+                    singleLine = true,
+                    placeholder = { Text("https://…", color = RiftMuted) },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = RiftText,
+                        unfocusedTextColor = RiftText,
+                        focusedBorderColor = RiftRed,
+                        unfocusedBorderColor = RiftBorder
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = linkValue.isNotBlank(),
+                    onClick = {
+                        val value = linkValue.trim()
+                        draft = if (draft.isBlank()) value else draft.trimEnd() + " " + value
+                        linkValue = ""
+                        linkDialog = false
+                    }
+                ) { Text("Вставить", color = RiftRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { linkDialog = false }) { Text("Отмена", color = RiftMuted) }
             },
             containerColor = RiftPanel
         )
