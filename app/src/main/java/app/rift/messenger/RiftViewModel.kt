@@ -33,6 +33,8 @@ data class RiftUiState(
     val me: MessengerUser? = null,
     val conversations: List<Conversation> = emptyList(),
     val friends: List<MessengerUser> = emptyList(),
+    val incomingRequests: List<MessengerUser> = emptyList(),
+    val outgoingRequests: List<MessengerUser> = emptyList(),
     val activeConversation: Conversation? = null,
     val serverDetails: ServerDetails? = null,
     val messages: List<MessengerMessage> = emptyList(),
@@ -176,6 +178,8 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
                 me = meResult.getOrNull() ?: _state.value.me,
                 conversations = chatsResult.getOrNull().orEmpty(),
                 friends = friendsResult.getOrNull()?.friends.orEmpty(),
+                incomingRequests = friendsResult.getOrNull()?.incoming.orEmpty(),
+                outgoingRequests = friendsResult.getOrNull()?.outgoing.orEmpty(),
                 authenticated = !vault.readToken().isNullOrBlank()
             )
             chatsResult.exceptionOrNull()?.let {
@@ -353,6 +357,32 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.react(conversation.id, messageId, emoji)
                 .onSuccess { refreshMessages() }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+        }
+    }
+
+    fun sendFriendRequest(username: String) {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, error = null)
+            repository.sendFriendRequest(username)
+                .onSuccess { refreshAll() }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+            _state.value = _state.value.copy(busy = false)
+        }
+    }
+
+    fun acceptFriendRequest(userId: String) {
+        viewModelScope.launch {
+            repository.acceptFriendRequest(userId)
+                .onSuccess { refreshAll() }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+        }
+    }
+
+    fun declineFriendRequest(userId: String) {
+        viewModelScope.launch {
+            repository.declineFriendRequest(userId)
+                .onSuccess { refreshAll() }
                 .onFailure { _state.value = _state.value.copy(error = it.message) }
         }
     }
