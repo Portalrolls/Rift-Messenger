@@ -12,10 +12,13 @@ import app.rift.messenger.data.AttachmentUpload
 import app.rift.messenger.data.Conversation
 import app.rift.messenger.data.MessengerMessage
 import app.rift.messenger.data.MessengerRepository
+import app.rift.messenger.data.MessengerRealtime
 import app.rift.messenger.data.MessengerUser
 import app.rift.messenger.data.ServerDetails
 import app.rift.messenger.security.TokenVault
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -44,6 +47,9 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
     private val vault = TokenVault(application)
     private val repository = MessengerRepository(ApiFactory.create(vault), vault)
     private val minecraftAuth = MinecraftAuthService()
+    private var realtime: MessengerRealtime? = null
+    private var reconnectJob: Job? = null
+    private var lastLiveRefreshAt = 0L
 
     private val local = application.getSharedPreferences("rift_local_state", 0)
     private val _state = MutableStateFlow(
@@ -56,7 +62,10 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
     val state: StateFlow<RiftUiState> = _state.asStateFlow()
 
     init {
-        if (_state.value.authenticated) refreshAll()
+        if (_state.value.authenticated) {
+            refreshAll()
+            startRealtime()
+        }
     }
 
     fun dismissError() {
@@ -86,6 +95,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
                     busy = false
                 )
                 refreshAll()
+                startRealtime()
             }
             result.onFailure {
                 _state.value = _state.value.copy(
@@ -94,6 +104,52 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+    }
+
+    private fun startRealtime() {
+        val token = vault.readToken().orEmpty()
+        if (token.isBlank()) {
+            realtime?.close()
+            realtime = null
+            return
+        }
+        reconnectJob?.cancel()
+        realtime?.close()
+        val stream = MessengerRealtime(BuildConfig.MESSENGER_API_BASE)
+        realtime = stream
+        stream.connect(
+            sessionToken = token,
+            onEvent = ::onRealtimeEvent,
+            onFailure = {
+                if (_state.value.authenticated && vault.readToken() == token) {
+                    if (reconnectJob?.isActive != true) {
+                        reconnectJob = viewModelScope.launch {
+                            delay(4_000)
+                            if (_state.value.authenticated && vault.readToken() == token) startRealtime()
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    private fun onRealtimeEvent(eventName: String, payload: com.google.gson.JsonObject) {
+        when (eventName) {
+            "message", "message_deleted", "reaction" -> {
+                val conversationId = payload.get("conversationId")?.asString
+                if (conversationId == _state.value.activeConversation?.id) refreshMessages()
+                refreshAll()
+            }
+            "conversation", "conversation_updated", "member_changed", "read",
+            "friend", "presence", "activity", "channels" -> {
+                refreshAll()
+                val active = _state.value.activeConversation?.id
+                if (active != null && payload.get("conversationId")?.asString == active) refreshMessages()
+            }
+            // Typing and WebRTC signaling will be rendered by their dedicated UI controllers.
+            else -> Unit
+        }
+        lastLiveRefreshAt = System.currentTimeMillis()
     }
 
     fun refreshAll() {
@@ -313,10 +369,20 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun signOut() {
+        reconnectJob?.cancel()
+        realtime?.close()
+        realtime = null
         repository.signOut()
         _state.value = RiftUiState(
             favorites = _state.value.favorites,
             hiddenMessages = _state.value.hiddenMessages
         )
+    }
+
+    override fun onCleared() {
+        reconnectJob?.cancel()
+        realtime?.close()
+        realtime = null
+        super.onCleared()
     }
 }
