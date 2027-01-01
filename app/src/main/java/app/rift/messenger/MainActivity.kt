@@ -2468,7 +2468,7 @@ private fun MemberListDialog(
                                     )
                                     DropdownMenuItem(
                                         text = { Text("Заглушить на час", color = RiftText, fontSize = 12.sp) },
-                                        leadingIcon = { RiftSvgIcon(R.raw.upstream_turn_off_notifications, null, 16.dp) },
+                                        leadingIcon = { RiftSvgIcon(R.raw.upstream_channel_settings, null, 16.dp) },
                                         onClick = {
                                             pendingMember = member
                                             pendingAction = "mute"
