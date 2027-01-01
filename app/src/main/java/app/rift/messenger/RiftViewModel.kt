@@ -20,6 +20,8 @@ import app.rift.messenger.data.MessengerSticker
 import app.rift.messenger.data.MessengerStickerPack
 import app.rift.messenger.data.ServerInvite
 import app.rift.messenger.data.ServerDetails
+import app.rift.messenger.data.MessengerVoiceUiState
+import app.rift.messenger.voice.MessengerVoiceManager
 import app.rift.messenger.security.TokenVault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,7 +55,8 @@ data class RiftUiState(
     val hiddenMessages: Set<String> = emptySet(),
     val profile: MessengerUser? = null,
     val isRecording: Boolean = false,
-    val recordingSeconds: Int = 0
+    val recordingSeconds: Int = 0,
+    val voice: MessengerVoiceUiState = MessengerVoiceUiState()
 )
 
 class RiftViewModel(application: Application) : AndroidViewModel(application) {
@@ -75,6 +78,13 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
         )
     )
     val state: StateFlow<RiftUiState> = _state.asStateFlow()
+
+    private val voiceManagerDelegate = lazy {
+        MessengerVoiceManager(application, repository) { voiceState ->
+            _state.value = _state.value.copy(voice = voiceState)
+        }
+    }
+    private val voiceManager by voiceManagerDelegate
 
     init {
         if (_state.value.authenticated) {
@@ -214,7 +224,9 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
                 refreshAll()
             }
             "friend", "presence", "activity" -> refreshAll()
-            // Typing and WebRTC signaling need dedicated UI controllers.
+            "signal" -> viewModelScope.launch { voiceManager.handleSignal(payload) }
+            "voice" -> viewModelScope.launch { voiceManager.handleVoiceEvent(payload) }
+            "voice_mod" -> viewModelScope.launch { voiceManager.handleVoiceMod(payload) }
             else -> Unit
         }
     }
@@ -653,6 +665,55 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun startDirectCall() {
+        val conversation = _state.value.activeConversation ?: return
+        val peer = conversation.peer ?: return
+        val me = _state.value.me ?: return
+        val peerId = peer.id ?: return
+        val myId = me.id ?: me.uuid.orEmpty()
+        viewModelScope.launch {
+            voiceManager.startDirectCall(
+                conversation.id,
+                peerId,
+                peer.username ?: "Игрок",
+                myId
+            )
+        }
+    }
+
+    fun answerIncomingCall() {
+        viewModelScope.launch { voiceManager.answerIncoming() }
+    }
+
+    fun declineIncomingCall() {
+        viewModelScope.launch { voiceManager.declineIncoming() }
+    }
+
+    fun hangupVoiceCall() {
+        viewModelScope.launch { voiceManager.hangup() }
+    }
+
+    fun toggleVoiceMute() {
+        viewModelScope.launch { voiceManager.toggleMute() }
+    }
+
+    fun toggleVoiceSpeaker() {
+        voiceManager.toggleSpeaker()
+    }
+
+    fun joinVoiceChannel(channelId: String) {
+        val conversation = _state.value.activeConversation ?: return
+        val me = _state.value.me ?: return
+        val myId = me.id ?: me.uuid.orEmpty()
+        if (myId.isBlank()) {
+            showError("Не удалось определить ваш ID для голосового канала.")
+            return
+        }
+        viewModelScope.launch {
+            voiceManager.joinVoiceChannel(conversation.id, channelId, myId)
+        }
+    }
+
     fun openProfile(userId: String) {
         viewModelScope.launch {
             repository.loadProfile(userId).onSuccess {
@@ -678,6 +739,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
 
     fun signOut() {
         if (_state.value.isRecording) stopVoiceRecording(send = false)
+        if (voiceManagerDelegate.isInitialized()) voiceManager.close()
         reconnectJob?.cancel()
         realtime?.close()
         realtime = null
@@ -690,6 +752,7 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         if (_state.value.isRecording) stopVoiceRecording(send = false)
+        if (voiceManagerDelegate.isInitialized()) voiceManager.close()
         reconnectJob?.cancel()
         realtime?.close()
         realtime = null
