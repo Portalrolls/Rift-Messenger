@@ -153,6 +153,33 @@ data class MessengerStickerPack(
 )
 
 data class MessengerStickerInventory(
+    val all: List<MessengerSticker> = emptyList(),
     val mine: List<MessengerSticker> = emptyList(),
     val catalog: List<MessengerStickerPack> = emptyList()
+)
+
+data class ServerRole(
+    val id: String,
+    val name: String,
+    val color: String = "#99AAB5",
+    val position: Int = 0,
+    val permissions: Map<String, Boolean> = emptyMap()
+)
+
+data class ServerInvite(
+    val token: String,
+    val createdBy: String? = null,
+    val uses: Int = 0,
+    val maxUses: Int? = null,
+    val expiresAt: String? = null,
+    val url: String? = null
+)
+
+data class InvitePreview(
+    val token: String,
+    val conversation: Conversation? = null,
+    val inviter: MessengerUser? = null,
+    val expired: Boolean = false,
+    val uses: Int = 0,
+    val maxUses: Int? = null
 )

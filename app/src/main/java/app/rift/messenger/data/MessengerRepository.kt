@@ -151,6 +151,8 @@ class MessengerRepository(
     }
 
     suspend fun loadStickerInventory(): Result<MessengerStickerInventory> = apiCall {
+        val allRoot = requireJsonObject(api.getStickers())
+        val allItems = allRoot.get("stickers")?.asJsonArrayOrNull() ?: JsonArray()
         val mineRoot = requireJsonObject(api.getMyStickers())
         val stickerItems = mineRoot.get("stickers")?.asJsonArrayOrNull() ?: JsonArray()
         val catalogRoot = requireJsonObject(api.getStickerCatalog())
@@ -161,6 +163,13 @@ class MessengerRepository(
             if (value.isBlank() || value.startsWith("https://") || value.startsWith("http://") ||
                 value.startsWith("data:") || value.startsWith("content:")) return value
             return BuildConfig.MESSENGER_API_BASE.trimEnd('/') + "/" + value.trimStart('/')
+        }
+
+        val all = allItems.mapNotNull { item ->
+            runCatching {
+                val sticker = gson.fromJson(item, MessengerSticker::class.java)
+                sticker.copy(url = absoluteAssetUrl(sticker.url))
+            }.getOrNull()
         }
 
         val mine = stickerItems.mapNotNull { item ->
@@ -178,12 +187,141 @@ class MessengerRepository(
             }.getOrNull()
         }
 
-        MessengerStickerInventory(mine = mine, catalog = catalog)
+        MessengerStickerInventory(all = all, mine = mine, catalog = catalog)
     }
 
     suspend fun setStickerPack(pack: String, add: Boolean): Result<Unit> = apiCall {
         require(pack.isNotBlank()) { "Не указан набор стикеров." }
         requireJson(api.setStickerPack(mapOf("pack" to pack, "add" to add)))
+        Unit
+    }
+
+    suspend fun searchMessages(
+        conversationId: String,
+        query: String,
+        channelId: String? = null
+    ): Result<List<MessengerMessage>> = apiCall {
+        require(query.isNotBlank()) { "Укажи поисковый запрос." }
+        val root = requireJsonObject(api.searchMessages(conversationId, query.trim(), channelId))
+        root.get("messages")?.asJsonArrayOrNull()?.mapNotNull {
+            runCatching { gson.fromJson(it, MessengerMessage::class.java) }.getOrNull()
+        }.orEmpty()
+    }
+
+    suspend fun pinnedMessages(
+        conversationId: String,
+        channelId: String? = null
+    ): Result<List<MessengerMessage>> = apiCall {
+        val root = requireJsonObject(api.getPinnedMessages(conversationId, channelId))
+        root.get("messages")?.asJsonArrayOrNull()?.mapNotNull {
+            runCatching { gson.fromJson(it, MessengerMessage::class.java) }.getOrNull()
+        }.orEmpty()
+    }
+
+    suspend fun createGroup(memberIds: List<String>, title: String): Result<Conversation> = apiCall {
+        require(memberIds.isNotEmpty()) { "Выбери хотя бы одного участника." }
+        val response = requireJsonObject(
+            api.createGroup(mapOf("title" to title.trim().take(64), "memberIds" to memberIds, "kind" to "group"))
+        )
+        val conversation = response.get("conversation") ?: error("Сервер не вернул группу.")
+        gson.fromJson(conversation, Conversation::class.java)
+    }
+
+    suspend fun createInvite(
+        conversationId: String,
+        maxUses: Int? = null,
+        expiresAt: String? = null
+    ): Result<ServerInvite> = apiCall {
+        val response = requireJsonObject(
+            api.createInvite(conversationId, mapOf("maxUses" to maxUses, "expiresAt" to expiresAt))
+        )
+        val invite = response.get("invite") ?: response
+        gson.fromJson(invite, ServerInvite::class.java)
+    }
+
+    suspend fun joinInvite(token: String): Result<Conversation> = apiCall {
+        val root = requireJsonObject(api.joinInvite(token))
+        val conversation = root.get("conversation") ?: error("Приглашение не вернуло сервер.")
+        gson.fromJson(conversation, Conversation::class.java)
+    }
+
+    suspend fun joinPublicConversation(conversationId: String): Result<Conversation> = apiCall {
+        val root = requireJsonObject(api.joinPublicConversation(conversationId))
+        val conversation = root.get("conversation") ?: error("Сервер не вернул сообщество.")
+        gson.fromJson(conversation, Conversation::class.java)
+    }
+
+    suspend fun loadRoles(conversationId: String): Result<List<ServerRole>> = apiCall {
+        val root = requireJsonObject(api.getRoles(conversationId))
+        root.get("roles")?.asJsonArrayOrNull()?.mapNotNull {
+            runCatching { gson.fromJson(it, ServerRole::class.java) }.getOrNull()
+        }.orEmpty()
+    }
+
+    suspend fun createRole(conversationId: String, body: Map<String, Any?>): Result<ServerRole> = apiCall {
+        val root = requireJsonObject(api.createRole(conversationId, body))
+        gson.fromJson(root.get("role") ?: root, ServerRole::class.java)
+    }
+
+    suspend fun updateRole(
+        conversationId: String,
+        roleId: String,
+        body: Map<String, Any?>
+    ): Result<ServerRole> = apiCall {
+        val root = requireJsonObject(api.updateRole(conversationId, roleId, body))
+        gson.fromJson(root.get("role") ?: root, ServerRole::class.java)
+    }
+
+    suspend fun deleteRole(conversationId: String, roleId: String): Result<Unit> = apiCall {
+        requireJson(api.deleteRole(conversationId, roleId))
+        Unit
+    }
+
+    suspend fun assignRole(conversationId: String, userId: String, roleId: String): Result<Unit> = apiCall {
+        requireJson(api.assignRole(conversationId, userId, mapOf("roleId" to roleId)))
+        Unit
+    }
+
+    suspend fun removeRole(conversationId: String, userId: String, roleId: String): Result<Unit> = apiCall {
+        requireJson(api.removeRole(conversationId, userId, roleId))
+        Unit
+    }
+
+    suspend fun loadBlockedUsers(): Result<List<MessengerUser>> = apiCall {
+        val root = requireJsonObject(api.getBlockedUsers())
+        (root.get("users") ?: root.get("blocked"))?.asJsonArrayOrNull()?.mapNotNull {
+            runCatching { gson.fromJson(it, MessengerUser::class.java) }.getOrNull()
+        }.orEmpty()
+    }
+
+    suspend fun removeFriend(userId: String): Result<Unit> = apiCall {
+        requireJson(api.removeFriend(userId))
+        Unit
+    }
+
+    suspend fun setPresence(status: String): Result<Unit> = apiCall {
+        require(status in setOf("online", "busy", "dnd", "offline")) { "Неизвестный статус." }
+        requireJson(api.setPresence(mapOf("status" to status)))
+        Unit
+    }
+
+    suspend fun sendReport(
+        reason: String,
+        targetType: String,
+        targetId: String?,
+        conversationId: String?
+    ): Result<Unit> = apiCall {
+        require(reason.isNotBlank()) { "Укажи причину жалобы." }
+        requireJson(
+            api.sendReport(
+                mapOf(
+                    "reason" to reason.trim(),
+                    "target_type" to targetType,
+                    "target_id" to targetId,
+                    "room_id" to conversationId
+                )
+            )
+        )
         Unit
     }
 
