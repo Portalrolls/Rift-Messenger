@@ -14,6 +14,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -332,7 +333,7 @@ private fun ScaffoldHome(
 ) {
     androidx.compose.material3.Scaffold(
         containerColor = RiftBg,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        contentWindowInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp),
         bottomBar = {
             NavigationBar(
                 containerColor = RiftPanel,
@@ -691,6 +692,7 @@ private fun ChatScreen(
     var replyPreview by remember(conversation.id) { mutableStateOf<String?>(null) }
     var plusExpanded by remember { mutableStateOf(false) }
     var emojiExpanded by remember { mutableStateOf(false) }
+    var callInfo by remember { mutableStateOf(false) }
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(viewModel::sendAttachment)
@@ -730,7 +732,7 @@ private fun ChatScreen(
             ) {
                 Icon(Icons.Default.Person, contentDescription = "Профиль", tint = RiftMuted)
             }
-            IconButton(onClick = { }) {
+            IconButton(onClick = { callInfo = true }) {
                 Icon(Icons.Default.Call, contentDescription = "Звонок", tint = RiftMuted)
             }
         }
@@ -874,6 +876,16 @@ private fun ChatScreen(
                 Icon(Icons.Default.Send, contentDescription = "Отправить", tint = if (draft.isBlank()) RiftMuted else RiftRed)
             }
         }
+    }
+
+    if (callInfo) {
+        AlertDialog(
+            onDismissRequest = { callInfo = false },
+            title = { Text("Голосовая связь", color = RiftText) },
+            text = { Text("Мобильный экран и API-подключение подготовлены. Перенос WebRTC-звонков и голосовых комнат будет отдельным этапом; сейчас вызов не отправляется.", color = RiftMuted) },
+            confirmButton = { TextButton(onClick = { callInfo = false }) { Text("Понятно", color = RiftRed) } },
+            containerColor = RiftPanel
+        )
     }
 }
 
