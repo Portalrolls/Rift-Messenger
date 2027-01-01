@@ -2,6 +2,7 @@ package app.rift.messenger.data
 
 import app.rift.messenger.BuildConfig
 import app.rift.messenger.security.TokenVault
+import app.rift.messenger.data.resolveMessengerAssetUrl
 import com.google.gson.Gson
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
@@ -63,9 +64,22 @@ class MessengerRepository(
         before: Long? = null
     ): Result<List<MessengerMessage>> = apiCall {
         val body = requireJson(api.getMessages(conversationId, before = before, channelId = channelId))
-        val array = body.arrayAt("messages") ?: body.asJsonArrayOrNull()
+        val root = body.asJsonObjectOrNull()
+        val nestedData = root?.get("data")
+        val nestedObject = nestedData?.asJsonObjectOrNull()
+        val array = body.arrayAt("messages")
+            ?: nestedObject?.get("messages")?.asJsonArrayOrNull()
+            ?: nestedData?.asJsonArrayOrNull()
+            ?: root?.get("items")?.asJsonArrayOrNull()
+            ?: body.asJsonArrayOrNull()
             ?: error("Ответ истории сообщений имеет неизвестный формат")
-        array.mapNotNull { runCatching { gson.fromJson(it, MessengerMessage::class.java) }.getOrNull() }
+        array.mapNotNull { item ->
+            runCatching {
+                if (!item.isJsonObject) return@runCatching null
+                gson.fromJson(item, MessengerMessage::class.java)
+                    ?.takeIf { message -> message.id?.isNotBlank() == true }
+            }.getOrNull()
+        }.distinctBy { it.id }
     }
 
     suspend fun send(
@@ -158,12 +172,7 @@ class MessengerRepository(
         val catalogRoot = requireJsonObject(api.getStickerCatalog())
         val packItems = catalogRoot.get("packs")?.asJsonArrayOrNull() ?: JsonArray()
 
-        fun absoluteAssetUrl(raw: String): String {
-            val value = raw.trim()
-            if (value.isBlank() || value.startsWith("https://") || value.startsWith("http://") ||
-                value.startsWith("data:") || value.startsWith("content:")) return value
-            return BuildConfig.MESSENGER_API_BASE.trimEnd('/') + "/" + value.trimStart('/')
-        }
+        fun absoluteAssetUrl(raw: String): String = resolveMessengerAssetUrl(raw)
 
         val all = allItems.mapNotNull { item ->
             runCatching {

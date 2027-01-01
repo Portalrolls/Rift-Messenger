@@ -233,6 +233,20 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 refreshAll()
             }
+            "news", "news_created", "news_post", "post_published", "article", "announcement" -> {
+                val content = sequenceOf("news", "post", "article", "data")
+                    .mapNotNull { key -> payload.get(key)?.takeIf { it.isJsonObject }?.asJsonObject }
+                    .firstOrNull() ?: payload
+                fun textValue(vararg keys: String): String? = keys.firstNotNullOfOrNull { key ->
+                    content.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotBlank() }
+                }
+                val title = textValue("title", "name", "headline") ?: "Новая публикация"
+                val body = textValue("summary", "body", "content", "message")
+                    ?.replace(Regex("\\s+"), " ")
+                    ?.take(180)
+                    .orEmpty()
+                notifyMessage(getApplication(), "Новости: $title", body)
+            }
             "friend", "presence", "activity" -> refreshAll()
             "signal" -> viewModelScope.launch { voiceManager.handleSignal(payload) }
             "voice" -> viewModelScope.launch { voiceManager.handleVoiceEvent(payload) }

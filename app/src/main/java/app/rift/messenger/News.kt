@@ -17,6 +17,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.rift.messenger.security.TokenVault
+import app.rift.messenger.data.resolveMessengerAssetUrl
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.transformations
@@ -44,9 +47,7 @@ private val http = OkHttpClient()
 
 private fun JSONObject.text(key: String) = if (isNull(key)) "" else optString(key)
 
-private fun absolute(url: String) =
-    if (url.isBlank() || url.startsWith("http") || url.startsWith("data:")) url
-    else BuildConfig.MESSENGER_API_BASE.trimEnd('/') + "/" + url.trimStart('/')
+private fun absolute(url: String) = resolveMessengerAssetUrl(url)
 
 private suspend fun call(context: android.content.Context, path: String, send: JSONObject? = null): JSONObject =
     withContext(Dispatchers.IO) {
@@ -224,6 +225,7 @@ fun NewsScreen() {
     var error by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
     var draft by remember { mutableStateOf("") }
+    var composerExpanded by remember { mutableStateOf(true) }
     LaunchedEffect(tab, attempt) {
         error = null
         feed = null
@@ -234,13 +236,23 @@ fun NewsScreen() {
     val posts = feed?.let { f -> if (tab == 1) f.posts.filter { it.authorId in f.following } else f.posts }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Новости", color = Color.White, fontSize = 21.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = {
+                    if (tab == 2) tab = 0
+                    composerExpanded = !composerExpanded
+                }) {
+                    Icon(Icons.Default.Add, contentDescription = "Создать публикацию", tint = Color.White)
+                }
+            }
             TabRow(selectedTabIndex = tab) {
                 listOf("Рекомендации", "Подписки", "Статьи").forEachIndexed { i, name ->
                     Tab(tab == i, { tab = i }, text = { Text(name, fontSize = 12.sp, maxLines = 1) })
                 }
             }
         }
-        if (tab != 2) item {
+        if (tab != 2 && composerExpanded) item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(draft, { draft = it }, Modifier.weight(1f), placeholder = { Text("Что нового у вас?") })
                 TextButton(enabled = draft.isNotBlank(), onClick = {

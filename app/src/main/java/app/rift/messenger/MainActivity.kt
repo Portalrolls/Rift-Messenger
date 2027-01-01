@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -43,6 +44,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -114,6 +116,7 @@ import app.rift.messenger.data.MessengerMessage
 import app.rift.messenger.data.MessengerVoiceUiState
 import app.rift.messenger.data.ServerRole
 import app.rift.messenger.data.MessengerUser
+import app.rift.messenger.data.resolveMessengerAssetUrl
 import app.rift.messenger.data.MessengerSticker
 import app.rift.messenger.data.Channel
 import app.rift.messenger.data.ChannelCategory
@@ -1087,7 +1090,7 @@ private fun FriendRow(
 ) {
     Column {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onMessage).padding(horizontal = 18.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             RiftAvatar(url = user.avatarUrl ?: user.skinUrl, label = user.username ?: "?", size = 38.dp)
@@ -1101,14 +1104,6 @@ private fun FriendRow(
                     }
                 }
                 Text(statusLabel(user.presenceStatus), color = RiftMuted, fontSize = 11.sp)
-            }
-            TextButton(
-                onClick = onMessage,
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 7.dp, vertical = 4.dp)
-            ) {
-                RiftSvgIcon(R.raw.upstream_chat, "Написать", 16.dp)
-                Spacer(Modifier.width(4.dp))
-                Text("Написать", color = RiftText, fontSize = 11.sp)
             }
             IconButton(onClick = onProfile) {
                 RiftSvgIcon(R.raw.upstream_more_options, "Профиль и действия", 17.dp)
@@ -1176,7 +1171,7 @@ private fun ChatScreen(
         else if (!granted) viewModel.showError("Для голосовой комнаты нужен доступ к микрофону.")
     }
 
-    Column(Modifier.fillMaxSize().background(RiftBg)) {
+    Column(Modifier.fillMaxSize().background(RiftBg).imePadding()) {
         Row(
             modifier = Modifier.fillMaxWidth().background(RiftBg).padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -1255,11 +1250,13 @@ private fun ChatScreen(
             }
         } else {
             val listState = rememberLazyListState()
-            LaunchedEffect(conversation.id, visibleMessages.lastOrNull()?.id) {
-                listState.scrollToItem(visibleMessages.lastIndex)
+            LaunchedEffect(conversation.id, visibleMessages.lastOrNull()?.id, visibleMessages.size) {
+                if (visibleMessages.isNotEmpty()) listState.scrollToItem(visibleMessages.lastIndex)
             }
-            val people = (state.serverDetails?.conversation?.members.orEmpty() +
-                listOfNotNull(conversation.peer, state.me)).associateBy { it.id }
+            val people = (conversation.members + state.serverDetails?.conversation?.members.orEmpty() +
+                state.friends + listOfNotNull(conversation.peer, state.me))
+                .distinctBy { it.id ?: it.username }
+                .associateBy { it.id }
             val byId = visibleMessages.associateBy { it.id }
             LazyColumn(
                 state = listState,
@@ -1267,7 +1264,7 @@ private fun ChatScreen(
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                items(visibleMessages, key = { it.id }) { message ->
+                itemsIndexed(visibleMessages, key = { index, message -> "${message.id}#${index}" }) { _, message ->
                     MessageRow(
                         message = message,
                         avatarUrl = people[message.senderId]?.let { it.avatarUrl ?: it.skinUrl },
@@ -1328,6 +1325,105 @@ private fun ChatScreen(
             }
         }
 
+        val mentionToken = draft.substringAfterLast(' ').takeIf { it.startsWith("@") }
+        val mentionQuery = mentionToken?.drop(1).orEmpty()
+        val mentionCandidates = if (mentionToken == null) emptyList() else {
+            (conversation.members + state.serverDetails?.conversation?.members.orEmpty() +
+                state.friends + listOfNotNull(conversation.peer, state.me))
+                .distinctBy { it.id ?: it.username }
+                .filter { it.username?.contains(mentionQuery, ignoreCase = true) == true }
+                .take(5)
+        }
+        if (mentionCandidates.isNotEmpty()) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(10.dp)).background(RiftPanel).padding(6.dp)
+            ) {
+                Text("Упоминание", color = RiftMuted, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                mentionCandidates.forEach { user ->
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(7.dp))
+                            .clickable {
+                                val username = user.username.orEmpty()
+                                draft = draft.dropLast(mentionToken?.length ?: 0) + "@$username "
+                            }.padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RiftAvatar(user.avatarUrl ?: user.skinUrl, user.username ?: "?", 28.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(user.username ?: "Игрок", color = RiftText, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+        if (plusExpanded || emojiExpanded || stickerExpanded) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(10.dp)).background(RiftPanel).padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        when {
+                            plusExpanded -> "Вложения"
+                            emojiExpanded -> "Эмодзи"
+                            else -> "Стикеры"
+                        },
+                        color = RiftText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick = {
+                        plusExpanded = false; emojiExpanded = false; stickerExpanded = false
+                    }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Default.Close, "Закрыть", tint = RiftMuted, modifier = Modifier.size(16.dp))
+                    }
+                }
+                when {
+                    plusExpanded -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { plusExpanded = false; filePicker.launch(arrayOf("*/*")) }) { Text("Файл", color = RiftText) }
+                        TextButton(onClick = { plusExpanded = false; imagePicker.launch(arrayOf("image/*")) }) { Text("Фото", color = RiftText) }
+                        TextButton(onClick = { plusExpanded = false; videoPicker.launch(arrayOf("video/*")) }) { Text("Видео", color = RiftText) }
+                    }
+                    emojiExpanded -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("😀", "😂", "❤️", "👍", "🔥", "😎", "🎉").forEach { emoji ->
+                            Text(emoji, Modifier.clip(RoundedCornerShape(8.dp))
+                                .clickable { draft += emoji; emojiExpanded = false }.padding(7.dp), fontSize = 22.sp)
+                        }
+                    }
+                    stickerExpanded -> {
+                        if (state.myStickers.isEmpty()) {
+                            Text("Стикеры не найдены. Обновите каталог.", color = RiftMuted, fontSize = 12.sp)
+                            TextButton(onClick = viewModel::refreshStickerInventory) { Text("Обновить", color = RiftRed) }
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                state.myStickers.take(6).forEach { sticker ->
+                                    Column(
+                                        Modifier.clip(RoundedCornerShape(8.dp))
+                                            .clickable { viewModel.sendSticker(sticker.id); stickerExpanded = false }
+                                            .padding(5.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        AsyncImage(
+                                            model = resolveMessengerAssetUrl(sticker.url),
+                                            contentDescription = sticker.emoji,
+                                            modifier = Modifier.size(42.dp),
+                                            contentScale = ContentScale.Fit
+                                        )
+                                        Text(sticker.emoji.ifBlank { "#${sticker.id}" }, color = RiftMuted, fontSize = 10.sp)
+                                    }
+                                }
+                            }
+                        }
+                        TextButton(onClick = {
+                            stickerExpanded = false
+                            stickerCatalogExpanded = true
+                            viewModel.refreshStickerInventory()
+                        }) { Text("Управление наборами…", color = RiftRed, fontSize = 12.sp) }
+                    }
+                }
+            }
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1337,31 +1433,15 @@ private fun ChatScreen(
                 .padding(horizontal = 7.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box {
-                IconButton(onClick = { plusExpanded = true }, modifier = Modifier.size(38.dp)) {
-                    RiftSvgIcon(R.raw.upstream_add_file, "Вложения", 20.dp)
-                }
-                DropdownMenu(
-                    expanded = plusExpanded,
-                    onDismissRequest = { plusExpanded = false },
-                    modifier = Modifier.background(RiftPanel)
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Файл", color = RiftText) },
-                        leadingIcon = { RiftSvgIcon(R.raw.upstream_add_file, null, 17.dp) },
-                        onClick = { plusExpanded = false; filePicker.launch(arrayOf("*/*")) }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Изображение", color = RiftText) },
-                        leadingIcon = { Icon(Icons.Default.Image, null, tint = RiftMuted) },
-                        onClick = { plusExpanded = false; imagePicker.launch(arrayOf("image/*")) }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Видео", color = RiftText) },
-                        leadingIcon = { Icon(Icons.Default.Movie, null, tint = RiftMuted) },
-                        onClick = { plusExpanded = false; videoPicker.launch(arrayOf("video/*")) }
-                    )
-                }
+            IconButton(
+                onClick = {
+                    plusExpanded = !plusExpanded
+                    emojiExpanded = false
+                    stickerExpanded = false
+                },
+                modifier = Modifier.size(38.dp)
+            ) {
+                RiftSvgIcon(R.raw.upstream_add_file, "Вложения", 20.dp)
             }
 
             BasicTextField(
@@ -1384,69 +1464,26 @@ private fun ChatScreen(
                 }
             )
 
-            Box {
-                IconButton(onClick = { emojiExpanded = true }, modifier = Modifier.size(36.dp)) {
-                    RiftSvgIcon(R.raw.upstream_composer_emoji, "Эмодзи", 19.dp)
-                }
-                DropdownMenu(
-                    expanded = emojiExpanded,
-                    onDismissRequest = { emojiExpanded = false },
-                    modifier = Modifier.background(RiftPanel)
-                ) {
-                    listOf("😀", "😂", "❤️", "👍", "🔥", "😎", "🎉").forEach { emoji ->
-                        DropdownMenuItem(
-                            text = { Text(emoji, fontSize = 20.sp) },
-                            onClick = { draft += emoji; emojiExpanded = false }
-                        )
-                    }
-                }
+            IconButton(
+                onClick = {
+                    emojiExpanded = !emojiExpanded
+                    plusExpanded = false
+                    stickerExpanded = false
+                },
+                modifier = Modifier.size(36.dp)
+            ) {
+                RiftSvgIcon(R.raw.upstream_composer_emoji, "Эмодзи", 19.dp)
             }
-            Box {
-                IconButton(onClick = { stickerExpanded = true }, modifier = Modifier.size(36.dp)) {
-                    RiftSvgIcon(R.raw.upstream_composer_sticker, "Стикеры", 19.dp)
-                }
-                DropdownMenu(
-                    expanded = stickerExpanded,
-                    onDismissRequest = { stickerExpanded = false },
-                    modifier = Modifier.background(RiftPanel)
-                ) {
-                    if (state.myStickers.isEmpty()) {
-                        DropdownMenuItem(
-                            text = { Text("Нет добавленных стикеров", color = RiftMuted, fontSize = 12.sp) },
-                            onClick = { stickerExpanded = false; viewModel.refreshStickerInventory() }
-                        )
-                    } else {
-                        state.myStickers.take(18).forEach { sticker ->
-                            DropdownMenuItem(
-                                text = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        AsyncImage(
-                                            model = sticker.url,
-                                            contentDescription = sticker.emoji,
-                                            modifier = Modifier.size(32.dp),
-                                            contentScale = ContentScale.Fit
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(sticker.emoji.ifBlank { "Стикер #${sticker.id}" }, color = RiftText, fontSize = 12.sp)
-                                    }
-                                },
-                                onClick = {
-                                    viewModel.sendSticker(sticker.id)
-                                    stickerExpanded = false
-                                }
-                            )
-                        }
-                    }
-                    DropdownMenuItem(
-                        text = { Text("Управление наборами…", color = RiftRed, fontSize = 12.sp) },
-                        leadingIcon = { RiftSvgIcon(R.raw.upstream_sticker, null, 17.dp) },
-                        onClick = {
-                            stickerExpanded = false
-                            stickerCatalogExpanded = true
-                            viewModel.refreshStickerInventory()
-                        }
-                    )
-                }
+            IconButton(
+                onClick = {
+                    stickerExpanded = !stickerExpanded
+                    plusExpanded = false
+                    emojiExpanded = false
+                    if (state.myStickers.isEmpty()) viewModel.refreshStickerInventory()
+                },
+                modifier = Modifier.size(36.dp)
+            ) {
+                RiftSvgIcon(R.raw.upstream_composer_sticker, "Стикеры", 19.dp)
             }
 
             IconButton(
@@ -2628,21 +2665,21 @@ private fun RiftAvatar(url: String?, label: String, size: androidx.compose.ui.un
             .background(RiftPanelRaised),
         contentAlignment = Alignment.Center
     ) {
-        if (!url.isNullOrBlank()) {
+        Text(
+            label.firstOrNull()?.uppercase() ?: "?",
+            color = RiftText,
+            fontWeight = FontWeight.Bold,
+            fontSize = (size.value * 0.42f).sp
+        )
+        val imageUrl = resolveMessengerAssetUrl(url)
+        if (imageUrl.isNotBlank()) {
             AsyncImage(
-                model = coil3.request.ImageRequest.Builder(LocalContext.current).data(url)
+                model = coil3.request.ImageRequest.Builder(LocalContext.current).data(imageUrl)
                     .size(coil3.size.Size.ORIGINAL)
                     .transformations(HeadTransformation()).build(),
                 contentDescription = label,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
-            )
-        } else {
-            Text(
-                label.firstOrNull()?.uppercase() ?: "?",
-                color = RiftText,
-                fontWeight = FontWeight.Bold,
-                fontSize = (size.value * 0.42f).sp
             )
         }
     }

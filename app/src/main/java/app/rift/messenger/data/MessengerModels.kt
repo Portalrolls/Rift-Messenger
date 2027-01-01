@@ -11,13 +11,14 @@ data class SessionRequest(
 data class MessengerUser(
     val id: String? = null,
     val uuid: String? = null,
+    @SerializedName(value = "username", alternate = ["name", "displayName", "display_name", "nickname"])
     val username: String? = null,
     val provider: String? = null,
-    @SerializedName(value = "skinUrl", alternate = ["skin_url"])
+    @SerializedName(value = "skinUrl", alternate = ["skin_url", "skin"])
     val skinUrl: String? = null,
-    @SerializedName(value = "avatarUrl", alternate = ["avatar_url"])
+    @SerializedName(value = "avatarUrl", alternate = ["avatar_url", "avatar", "iconUrl", "icon_url", "image", "imageUrl", "image_url"])
     val avatarUrl: String? = null,
-    @SerializedName(value = "bannerUrl", alternate = ["banner_url"])
+    @SerializedName(value = "bannerUrl", alternate = ["banner_url", "banner", "coverUrl", "cover_url"])
     val bannerUrl: String? = null,
     val bio: String? = null,
     @SerializedName(value = "presenceStatus", alternate = ["presence_status"])
@@ -47,6 +48,7 @@ data class SessionResponse(
 data class Conversation(
     val id: String,
     val type: String,
+    @SerializedName(value = "title", alternate = ["name", "displayName", "display_name"])
     val title: String? = null,
     val description: String? = null,
     val peer: MessengerUser? = null,
@@ -55,7 +57,9 @@ data class Conversation(
     val unreadCount: Int = 0,
     @SerializedName(value = "lastMessage", alternate = ["last_message"])
     val lastMessage: MessengerMessage? = null,
+    @SerializedName(value = "avatarUrl", alternate = ["avatar_url", "icon", "iconUrl", "icon_url", "imageUrl", "image_url"])
     val avatarUrl: String? = null,
+    @SerializedName(value = "coverUrl", alternate = ["cover_url", "bannerUrl", "banner_url"])
     val coverUrl: String? = null,
     val spaceKind: String? = null,
     val isProject: Boolean = false
@@ -64,13 +68,14 @@ data class Conversation(
 data class MessageListResponse(val messages: List<MessengerMessage> = emptyList())
 
 data class MessengerMessage(
+    @SerializedName(value = "id", alternate = ["messageId", "message_id"])
     val id: String,
-    @SerializedName(value = "senderId", alternate = ["sender_id"])
+    @SerializedName(value = "senderId", alternate = ["sender_id", "userId", "user_id"])
     val senderId: String? = null,
-    @SerializedName(value = "senderUsername", alternate = ["sender_username"])
+    @SerializedName(value = "senderUsername", alternate = ["sender_username", "username", "authorName", "author_name"])
     val senderUsername: String? = null,
     val body: String? = null,
-    @SerializedName(value = "createdAt", alternate = ["created_at"])
+    @SerializedName(value = "createdAt", alternate = ["created_at", "timestamp"])
     val createdAt: Long? = null,
     @SerializedName(value = "editedAt", alternate = ["edited_at"])
     val editedAt: Long? = null,
@@ -86,9 +91,12 @@ data class MessengerMessage(
 
 data class MessageAttachment(
     val id: String? = null,
+    @SerializedName(value = "name", alternate = ["fileName", "file_name", "filename"])
     val name: String? = null,
+    @SerializedName(value = "mime", alternate = ["contentType", "content_type", "mimeType", "mime_type"])
     val mime: String? = null,
     val size: Long? = null,
+    @SerializedName(value = "url", alternate = ["downloadUrl", "download_url", "path", "src"])
     val url: String? = null
 )
 

@@ -57,7 +57,7 @@ fun notifyMessage(context: Context, title: String, text: String) {
     )
     manager.notify(
         title.hashCode(),
-        Notification.Builder(context, "messages").setSmallIcon(android.R.drawable.stat_notify_chat)
+        Notification.Builder(context, "messages").setSmallIcon(R.drawable.ic_stat_notification)
             .setContentTitle(title).setContentText(text).setContentIntent(open).setAutoCancel(true).build()
     )
 }
@@ -79,14 +79,25 @@ class HeadTransformation : Transformation() {
 
 @Composable
 fun Snow() {
-    var time by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(Unit) { while (true) withFrameMillis { time = it } }
+    var elapsedMillis by remember { mutableLongStateOf(0L) }
+    var previousFrame by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            withFrameMillis { frameTime ->
+                if (previousFrame != 0L) {
+                    elapsedMillis += (frameTime - previousFrame).coerceIn(0L, 50L)
+                }
+                previousFrame = frameTime
+            }
+        }
+    }
     Canvas(Modifier.fillMaxSize()) {
-        // time is read only while drawing, so frames do not recompose the UI
+        val elapsedSeconds = elapsedMillis / 1000f
         repeat(45) { i ->
-            val speed = 0.025f + (i % 5) * 0.008f
-            val y = (time * speed + i * 137f) % size.height
-            val x = (i * 0.6180339f % 1f) * size.width + kotlin.math.sin(time / 900f + i) * 14f
+            val cyclesPerSecond = 0.08f + (i % 5) * 0.018f
+            val y = ((elapsedSeconds * cyclesPerSecond + i * 0.137f) % 1f) * size.height
+            val x = (i * 0.6180339f % 1f) * size.width +
+                kotlin.math.sin(elapsedMillis / 900f + i) * 14f
             drawCircle(Color.White.copy(alpha = 0.55f), (1.2f + i % 3) * density, Offset(x, y))
         }
     }
