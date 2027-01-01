@@ -29,6 +29,11 @@ interface MessengerApi {
     @GET("api/messenger/conversations/{conversationId}/channels")
     suspend fun getChannels(@Path("conversationId") conversationId: String): Response<JsonElement>
 
+    @POST("api/messenger/conversations/{conversationId}/read")
+    suspend fun markConversationRead(
+        @Path("conversationId") conversationId: String
+    ): Response<JsonElement>
+
     @GET("api/messenger/conversations/{conversationId}/messages")
     suspend fun getMessages(
         @Path("conversationId") conversationId: String,
