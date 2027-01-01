@@ -152,6 +152,7 @@ internal fun ChatView(
     var showSearch by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var showPins by remember { mutableStateOf(false) }
+    var showThread by remember { mutableStateOf(RiftPrefs.voiceThread) }
     var viewGallery by remember { mutableStateOf<Pair<List<MessengerMessage>, Int>?>(null) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(viewModel::sendAttachment) }
@@ -189,6 +190,9 @@ internal fun ChatView(
                     val topic = channel?.topic ?: conversation.description
                     if (!topic.isNullOrBlank()) Text(topic, color = RiftMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                if (channel?.isVoice == true) IconButton(onClick = { showThread = !showThread; RiftPrefs.voiceThread = showThread }) {
+                    McIcon("newchatV2/chat.svg", 19.dp, tint = if (showThread) RiftText else RiftFaint, description = if (showThread) "Скрыть ветку" else "Показать ветку")
+                }
                 IconButton(onClick = onShowMembers) { McIcon("newchatV2/showUserOrChatUsers.svg", 19.dp, tint = RiftText, description = "Участники") }
             }
             IconButton(onClick = { showPins = true }) { McIcon("newchatV2/pin.svg", 18.dp, tint = RiftText, description = "Закреплённые") }
@@ -199,7 +203,12 @@ internal fun ChatView(
         }
         HorizontalDivider(color = RiftBorder)
 
-        if (state.voice.phase != "idle" && state.voice.phase != "incoming") {
+        if (channel?.isVoice == true) {
+            // Страница голосового канала: сверху сцена, снизу ветка (скрывается иконкой в шапке).
+            val stageH = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.44f).dp
+            VoiceStage(state, viewModel, channel, if (showThread) Modifier.height(stageH) else Modifier.weight(1f))
+            if (showThread) HorizontalDivider(color = RiftBorder)
+        } else if (state.voice.phase != "idle" && state.voice.phase != "incoming") {
             RiftVoiceControlsPanel(
                 state = state.voice, me = me,
                 people = state.people.mapKeys { it.key as String? },
@@ -209,6 +218,7 @@ internal fun ChatView(
             )
         }
 
+        if (channel?.isVoice == true && !showThread) return@Column
         // Лента сообщений
         val list = rememberLazyListState()
         val atBottom by remember { derivedStateOf { list.firstVisibleItemIndex <= 1 } }

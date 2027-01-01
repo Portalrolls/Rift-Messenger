@@ -128,7 +128,11 @@ internal fun ServerPanel(
                             channel = ch, selected = ch.id == state.selectedChannelId, muted = ch.id in state.mutedChannels,
                             voiceHere = state.voice.channelId == ch.id, voice = state.voice, people = state.people,
                             onClick = {
-                                if (ch.isVoice) { pendingVoice = ch.id; voicePermission.launch(Manifest.permission.RECORD_AUDIO) }
+                                // Голосовой: открываем страницу канала (сцена + ветка) и подключаемся, как в MC-Messenger.
+                                if (ch.isVoice) {
+                                    onOpenChannel(ch.id)
+                                    if (state.voice.channelId != ch.id) { pendingVoice = ch.id; voicePermission.launch(Manifest.permission.RECORD_AUDIO) }
+                                }
                                 else onOpenChannel(ch.id)
                             },
                             onLongClick = { menuFor = ch },

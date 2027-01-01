@@ -141,51 +141,8 @@ internal fun capePreview(png: ByteArray): ImageBitmap? = runCatching {
     Bitmap.createBitmap(src, 1 * s, 1 * s, 10 * s, 16 * s).asImageBitmap()
 }.getOrNull()
 
-private fun dataUrl(png: ByteArray) = "data:image/png;base64," + Base64.encodeToString(png, Base64.NO_WRAP)
 
-// ===== 3D-сцена Mine3D Embedded (assets/skin3d) =====
-
-internal class SkinStage {
-    var web: WebView? = null
-    var ready by mutableStateOf(false)
-    private val queue = ArrayList<String>()
-
-    fun run(js: String) {
-        val w = web
-        if (w == null || !ready) { queue += js; return }
-        w.post { w.evaluateJavascript(js, null) }
-    }
-
-    fun flush() { val items = queue.toList(); queue.clear(); items.forEach(::run) }
-    fun skin(png: ByteArray) = run("rift.skin(${JSONObject.quote(dataUrl(png))})")
-    fun cape(png: ByteArray?) = run(if (png == null) "rift.cape(null)" else "rift.cape(${JSONObject.quote(dataUrl(png))})")
-    fun anim(id: String) = run("rift.anim('$id')")
-    fun shot(id: String) = run("rift.shot('$id')")
-}
-
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-internal fun SkinStage3D(stage: SkinStage, modifier: Modifier) {
-    // Новогодний режим: 3D-шапка на голове, как winterHat в клиенте.
-    val hat = RiftPrefs.snow
-    LaunchedEffect(hat, stage.ready) { if (stage.ready) stage.run("rift.winterHat($hat)") }
-    AndroidView(modifier = modifier, factory = { ctx ->
-        WebView(ctx).apply {
-            setBackgroundColor(0xFF2A2426.toInt())
-            settings.javaScriptEnabled = true
-            settings.allowFileAccess = true
-            settings.domStorageEnabled = true
-            isVerticalScrollBarEnabled = false
-            isHorizontalScrollBarEnabled = false
-            addJavascriptInterface(object {
-                @JavascriptInterface fun onReady() { post { stage.ready = true; stage.flush() } }
-                @JavascriptInterface fun onError(message: String) { android.util.Log.w("Skin3D", message) }
-            }, "RiftSkin")
-            stage.web = this
-            loadUrl("file:///android_asset/skin3d/index.html")
-        }
-    }, onRelease = { it.destroy(); stage.web = null; stage.ready = false })
-}
+// 3D-сцена — нативный рендер в SkinRenderer.kt (WebView/WebGL на части устройств давал пустоту).
 
 private val SHOTS = listOf("hero" to "Герой", "bust" to "Бюст", "back" to "Спина", "discord" to "Discord")
 private val ANIMS = listOf(
@@ -298,22 +255,21 @@ internal fun SkinsScreen(state: RiftUiState, viewModel: RiftViewModel, onBack: (
         val drag = rememberDraggableState { d -> scope.launch { sheet.snapTo((sheet.value - d).coerceIn(peekPx, maxPx)) } }
         val sheetDp = with(density) { sheet.value.coerceAtLeast(peekPx).toDp() }
         // Сцена: занимает всё место над свернутой панелью, модель ничем не перекрыта.
-        Box(Modifier.fillMaxWidth().height(maxHeight - 136.dp).background(Color(0xFF2A2426))) {
+        Box(Modifier.fillMaxWidth().height(maxHeight - 150.dp).background(Color(0xFF2A2426))) {
             SkinStage3D(stage, Modifier.fillMaxSize())
             if (!stage.ready) CircularProgressIndicator(Modifier.align(Alignment.Center).size(28.dp), color = RiftMuted, strokeWidth = 2.dp)
-            Row(Modifier.align(Alignment.TopCenter).padding(top = 8.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SHOTS.forEach { (id, label) ->
-                    val on = shot == id
-                    Box(Modifier.clip(RoundedCornerShape(6.dp)).background(if (on) RiftPanelRaised else Color(0xCC17181B))
-                        .clickable { shot = id; stage.shot(id) }.padding(horizontal = 14.dp, vertical = 7.dp)) {
-                        Text(label, color = if (on) RiftText else RiftMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(top = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SHOTS.forEach { (id, label) ->
+                        val on = shot == id
+                        Box(Modifier.clip(RoundedCornerShape(6.dp)).background(if (on) RiftPanelRaised else Color(0xCC17181B))
+                            .clickable { shot = id; stage.shot(id) }.padding(horizontal = 14.dp, vertical = 7.dp)) {
+                            Text(label, color = if (on) RiftText else RiftMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
-            }
-            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Потяните, чтобы повернуть", color = RiftFaint, fontSize = 11.sp, modifier = Modifier.weight(1f))
-                Box(Modifier.width(190.dp)) {
+                // Анимация — сверху под ракурсами, чтобы не сливалась с панелью снизу.
+                Box(Modifier.padding(top = 8.dp).width(200.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xE617181B))) {
                     SelectField(ANIMS, anim, onChange = { id -> anim = id; shot = null; stage.anim(id) }, title = "Анимация")
                 }
             }

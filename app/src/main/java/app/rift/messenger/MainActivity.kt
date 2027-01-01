@@ -211,14 +211,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        viewModel.appVisible = true
+        viewModel.onAppVisible(true)
         BackgroundSync.appVisible = true
         // Запускаем, пока приложение на экране: из фона Android не даёт стартовать службе.
         if (viewModel.state.value.authenticated) BackgroundSync.start(this) else BackgroundSync.stop(this)
     }
 
     override fun onPause() {
-        viewModel.appVisible = false
+        viewModel.onAppVisible(false)
         BackgroundSync.snapshot = viewModel.backgroundSnapshot()
         BackgroundSync.appVisible = false
         super.onPause()
@@ -427,6 +427,7 @@ private fun RiftApp(
 
         if (showMembers) MembersSheet(state, viewModel, onDismiss = { showMembers = false }, onProfile = { showMembers = false; profileCard = it })
         profileCard?.let { id -> ProfileCardSheet(id, state, viewModel) { profileCard = null } }
+        TagServerSheet(state, viewModel)
 
         if (state.error != null && state.authenticated) {
             AlertDialog(
@@ -1089,7 +1090,7 @@ private fun RiftAvatar(url: String?, label: String, size: androidx.compose.ui.un
 }
 
 @Composable
-private fun RiftSvgIcon(resource: Int, description: String?, size: androidx.compose.ui.unit.Dp) {
+internal fun RiftSvgIcon(resource: Int, description: String?, size: androidx.compose.ui.unit.Dp) {
     AsyncImage(
         model = resource,
         contentDescription = description,
@@ -1193,7 +1194,7 @@ internal fun RiftVoiceControlsPanel(
 
 /** Показ экрана участника: SurfaceViewRenderer из WebRTC. */
 @Composable
-private fun ScreenVideo(track: org.webrtc.VideoTrack, egl: org.webrtc.EglBase.Context, modifier: Modifier) {
+internal fun ScreenVideo(track: org.webrtc.VideoTrack, egl: org.webrtc.EglBase.Context, modifier: Modifier) {
     val renderer = remember { mutableStateOf<org.webrtc.SurfaceViewRenderer?>(null) }
     androidx.compose.ui.viewinterop.AndroidView(modifier = modifier, factory = { ctx ->
         org.webrtc.SurfaceViewRenderer(ctx).apply {

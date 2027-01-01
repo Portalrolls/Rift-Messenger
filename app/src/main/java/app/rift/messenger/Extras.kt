@@ -32,6 +32,9 @@ object RiftPrefs {
         private set
     var notifications by mutableStateOf(true)
         private set
+    /** Ветка чата под сценой голосового канала. */
+    var voiceThread: Boolean = true
+        set(v) { field = v; store?.edit()?.putBoolean("voice_thread", v)?.apply() }
     var uiSounds by mutableStateOf(true)
         private set
     var callSounds by mutableStateOf(true)
@@ -60,6 +63,7 @@ object RiftPrefs {
         accent = Color(s.getInt("accent", accent.toArgb()))
         snow = s.getBoolean("snow", false)
         animations = s.getBoolean("animations", true)
+        voiceThread = s.getBoolean("voice_thread", true)
         notifications = s.getBoolean("notifications", true)
         uiSounds = s.getBoolean("ui_sounds", true)
         callSounds = s.getBoolean("call_sounds", true)

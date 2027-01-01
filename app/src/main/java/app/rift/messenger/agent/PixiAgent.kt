@@ -34,6 +34,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.composed
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -442,13 +449,32 @@ internal fun AgentHead(shape: String, color: String, size: Dp, modifier: Modifie
     // «Жизнь в покое» из bloub/face.ts: медленный дрейф взгляда, саккады и
     // моргание по заранее вытянутому расписанию (1.9–4.6 с, иногда двойное).
     var t by remember { mutableFloatStateOf(0f) }
+    // Взгляд следует за пальцем, как за курсором в ПК-клиенте; без касаний — дрейф.
+    var center by remember { mutableStateOf(Offset.Unspecified) }
+    var gx by remember { mutableFloatStateOf(0f) }
+    var gy by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(Unit) {
         val start = withFrameNanos { it }
-        while (true) withFrameNanos { t = (it - start) / 1_000_000_000f }
+        var last = start
+        while (true) withFrameNanos { now ->
+            t = (now - start) / 1_000_000_000f
+            val dt = ((now - last) / 1_000_000_000f).coerceIn(0f, 0.05f); last = now
+            val p = PixiGaze.point
+            val fresh = p.isSpecified && center.isSpecified && System.currentTimeMillis() - PixiGaze.at < 2600
+            var tx = 0f; var ty = 0f
+            if (fresh) {
+                val dx = p.x - center.x; val dy = p.y - center.y
+                val d = kotlin.math.sqrt(dx * dx + dy * dy).coerceAtLeast(1f)
+                val k = (d / 240f).coerceAtMost(1f)
+                tx = dx / d * 16f * k; ty = dy / d * 12f * k
+            }
+            val a = 1f - kotlin.math.exp(-dt * 9f)
+            gx += (tx - gx) * a; gy += (ty - gy) * a
+        }
     }
     fun wave(period: Float, phase: Float) = kotlin.math.sin((t / period + phase) * 2f * PI.toFloat()) * 0.7f +
         kotlin.math.sin((t / (period * 0.61f) + phase * 1.7f) * 2f * PI.toFloat()) * 0.3f
-    val wander = if (thinking) 2.6f else 1f
+    val wander = if (thinking) 2.6f else 1.6f
     val yaw = (wave(11.3f, 0.4f) * 5.5f + wave(3.7f, 2.1f) * 1.6f) * wander + if (thinking) wave(1.6f, 0f) * 9f else 0f
     val pitch = (wave(9.1f, 1.3f) * 4.2f + wave(4.3f, 0.7f) * 1.3f) * wander
     val blink = remember { BLOUB_BLINKS }.let { list ->
@@ -461,12 +487,17 @@ internal fun AgentHead(shape: String, color: String, size: Dp, modifier: Modifie
         }
         0.06f + 0.94f * lid.coerceIn(0f, 1f)
     }
-    val breathe = 1f + kotlin.math.sin(t / 3.4f * 2f * PI.toFloat()) * 0.008f
-    val lookX = kotlin.math.sin(Math.toRadians(yaw.toDouble())).toFloat() * 70f
-    val lookY = -kotlin.math.sin(Math.toRadians(pitch.toDouble())).toFloat() * 70f
+    val breathe = 1f + kotlin.math.sin(t / (if (thinking) 0.9f else 3.4f) * 2f * PI.toFloat()) * (if (thinking) 0.02f else 0.012f)
+    val lookX = kotlin.math.sin(Math.toRadians(yaw.toDouble())).toFloat() * 70f + gx
+    val lookY = -kotlin.math.sin(Math.toRadians(pitch.toDouble())).toFloat() * 70f + gy
     val prof = BLOUB_SHAPES[shape] ?: BLOUB_SHAPES.getValue("cercle")
-    Canvas(modifier.size(size)) {
-        drawPath(shapePath(shape, this.size, breathe), body)
+    Canvas(modifier.size(size).onGloballyPositioned { c ->
+        val b = c.boundsInWindow(); center = Offset(b.center.x, b.center.y)
+    }) {
+        // Тело чуть поворачивается вслед за взглядом.
+        translate(left = (lookX * 0.06f) * this.size.minDimension / 236f, top = (lookY * 0.05f) * this.size.minDimension / 236f) {
+            drawPath(shapePath(shape, this.size, breathe), body)
+        }
         val unit = this.size.minDimension / 2f / 1.18f / 100f
         val cx = this.size.width / 2f
         val cy = this.size.height / 2f
@@ -488,6 +519,25 @@ internal fun AgentHead(shape: String, color: String, size: Dp, modifier: Modifie
             }
             drawPath(eye, eyeColor)
         }
+    }
+}
+
+/** Последнее касание экрана Pixi: глаза агентов смотрят туда. */
+internal object PixiGaze {
+    var point: Offset = Offset.Unspecified
+    var at: Long = 0L
+}
+
+/** Подглядывает за касаниями, ничего не перехватывая. */
+internal fun Modifier.pixiGaze(): Modifier = composed {
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    onGloballyPositioned { origin = it.positionInWindow() }.pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            val e = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+            e.changes.firstOrNull()?.let { ch -> PixiGaze.point = ch.position + origin; PixiGaze.at = System.currentTimeMillis() }
+        }
+    }
     }
 }
 
@@ -550,13 +600,13 @@ internal fun PixiAgentScreen(myName: String, onBack: () -> Unit, bridge: PixiBri
 
     suspend fun runAgentTurn(turn: Int, modelId: String, history: List<AgentMsg>, images: List<Pair<String, String>>, userText: String): AgentMsg {
         val steps = ArrayList(live?.steps.orEmpty())
-        val hint = PixiTools.mentionHints(bridge?.state(), userText) + TOOL_HINT
+        val hint = ""  // Инструменты на сервере привязаны к модели — обычный чат, как раньше.
         val messages = PixiApi.wire(history, images, hint)
         val seen = HashMap<String, Int>()
         var text = ""
         var reasoning = ""
         for (roundNo in 0 until 10) {
-            val r = PixiApi.round(modelId, messages, PixiTools.schemas) { t, rs ->
+            val r = PixiApi.round(modelId, messages, null) { t, rs ->
                 scope.launch { setLive(turn) { it.copy(text = t, reasoning = rs) } }
             }.getOrElse { return AgentMsg("assistant", it.message ?: "Не удалось получить ответ", error = true, steps = steps) }
             text = r.text; reasoning = r.reasoning
@@ -656,7 +706,7 @@ internal fun PixiAgentScreen(myName: String, onBack: () -> Unit, bridge: PixiBri
         live = null; busy = false
     }
 
-    Box(Modifier.fillMaxSize().background(RiftBg)) {
+    Box(Modifier.fillMaxSize().background(RiftBg).pixiGaze()) {
         Column(Modifier.fillMaxSize()) {
             // Шапка
             Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -982,9 +1032,7 @@ private fun AgentInfoSheet(session: AgentSession, onDismiss: () -> Unit, onChang
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { onCopyId(); onDismiss() }.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 McIcon("pixi/Pixi_CopyAgentID.svg", 18.dp, tint = RiftText); Spacer(Modifier.width(12.dp)); Text("Копировать ID агента", fontSize = 14.sp)
             }
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { onDelete() }.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                McIcon("pixi/Pixi_DeleteAgent.svg", 18.dp, tint = RiftDnd); Spacer(Modifier.width(12.dp)); Text("Удалить агента", color = RiftDnd, fontSize = 14.sp)
-            }
+            // Удаление — только мусоркой в списке чатов.
         }
     }
 }

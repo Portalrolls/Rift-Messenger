@@ -812,7 +812,34 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val presencePrefs by lazy { getApplication<Application>().getSharedPreferences("rift_presence", android.content.Context.MODE_PRIVATE) }
+    private var presenceJob: kotlinx.coroutines.Job? = null
+
+    /** Выбранный статус (online/idle/dnd/offline) — как cv2.presence в ПК-клиенте. */
+    private val wantedPresence: String get() = presencePrefs.getString("status", "online") ?: "online"
+
+    /**
+     * Приложение на экране: сообщаем серверу свой статус сразу и раз в минуту,
+     * как hydrateMessenger → POST /presence в MC-Messenger. Иначе друзья видят «не в сети».
+     */
+    fun onAppVisible(visible: Boolean) {
+        appVisible = visible
+        presenceJob?.cancel()
+        if (!visible) return
+        presenceJob = viewModelScope.launch {
+            while (true) {
+                val status = wantedPresence
+                if (vault.readToken().isNullOrBlank()) { delay(5_000); continue }
+                repository.setPresence(status).onSuccess {
+                    _state.value.me?.let { me -> if (me.presenceStatus != status) _state.value = _state.value.copy(me = me.copy(presenceStatus = status)) }
+                }
+                delay(60_000)
+            }
+        }
+    }
+
     fun setPresence(status: String) {
+        presencePrefs.edit().putString("status", status).apply()
         viewModelScope.launch {
             repository.setPresence(status)
                 .onSuccess {

@@ -47,6 +47,7 @@ import app.rift.messenger.data.Social
 import app.rift.messenger.data.mcAsset
 import app.rift.messenger.data.resolveMessengerAssetUrl
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.launch
 import coil3.request.ImageRequest
 import coil3.request.transformations
 import coil3.size.Size
@@ -195,8 +196,9 @@ internal fun FaceAvatar(
                     model = request,
                     contentDescription = label,
                     modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop,
-                    filterQuality = androidx.compose.ui.graphics.FilterQuality.None
+                    // Пиксели скина — чётко; иконки ботов и картинки — сглаженно, без искажения пропорций.
+                    contentScale = if (f.crop) ContentScale.Crop else ContentScale.Fit,
+                    filterQuality = if (f.crop) androidx.compose.ui.graphics.FilterQuality.None else androidx.compose.ui.graphics.FilterQuality.Low
                 )
             }
         }
@@ -232,10 +234,8 @@ internal fun VerifiedMark(size: Dp = 14.dp, channel: Boolean = false) =
 
 @Composable
 internal fun BotChip() {
-    Box(
-        Modifier.clip(RoundedCornerShape(4.dp)).background(Color(0xFF5865F2)).padding(horizontal = 3.dp, vertical = 1.dp),
-        contentAlignment = Alignment.Center
-    ) { McIcon("newchatV2/Bot.svg", 11.dp, tint = Color.White, description = "Бот") }
+    // Значок уже сам квадратный и синий (newchatV2/Bot.svg), как .cv2-bot 16×16 — без подложки и перекраски.
+    McIcon("newchatV2/Bot.svg", 16.dp, tint = null, description = "Бот")
 }
 
 /** Тег сервера (гильдии) рядом с ником: иконка + короткое имя. */
@@ -243,6 +243,7 @@ internal fun BotChip() {
 internal fun TagChip(tag: GuildTag, modifier: Modifier = Modifier, large: Boolean = false) {
     Row(
         modifier.clip(RoundedCornerShape(5.dp)).background(RiftPanelRaised)
+            .clickable(enabled = tag.serverId != null) { Sounds.tap(); TagPopup.tag = tag }
             .padding(horizontal = if (large) 7.dp else 5.dp, vertical = if (large) 3.dp else 1.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -489,4 +490,71 @@ internal fun BadgeInfoDialog(badge: app.rift.messenger.data.Badge, onDismiss: ()
             }
         }
     }
+}
+
+
+/** Открытый по клику тег: плашка сервера показывается поверх любого экрана. */
+internal object TagPopup {
+    var tag by mutableStateOf<GuildTag?>(null)
+}
+
+/** Плашка сервера тега: баннер, иконка, участники, «Вступить» и «Использовать тег». */
+@Composable
+internal fun TagServerSheet(state: RiftUiState, viewModel: RiftViewModel) {
+    val tag = TagPopup.tag ?: return
+    val serverId = tag.serverId ?: run { TagPopup.tag = null; return }
+    val servers by Social.servers.collectAsState()
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(serverId) { runCatching { Social.loadServer(serverId) } }
+    val s = servers[serverId]
+    val joined = state.conversations.firstOrNull { it.id == serverId }
+    val mine = Social.visibleTag(state.me?.id)?.serverId == serverId
+    var busy by remember { mutableStateOf(false) }
+    var note by remember(serverId) { mutableStateOf<String?>(null) }
+    val close = { TagPopup.tag = null }
+    ActionSheet(actions = emptyList(), onDismiss = close, header = {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(RiftPanelSoft)) {
+            Box(Modifier.fillMaxWidth().height(104.dp).background(RiftPanelRaised)) {
+                s?.bannerUrl?.let { AsyncImage(resolveMessengerAssetUrl(it), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+            }
+            Column(Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
+                Box(Modifier.offset(y = (-24).dp).size(54.dp).clip(RoundedCornerShape(15.dp)).background(RiftPanelSoft).padding(3.dp)) {
+                    ImageAvatar(resolveMessengerAssetUrl(s?.avatarUrl ?: joined?.avatarUrl), s?.name ?: tag.serverName ?: "", 48.dp)
+                }
+                Row(Modifier.offset(y = (-16).dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (s?.badges?.isNotEmpty() == true) { VerifiedMark(15.dp, channel = true); Spacer(Modifier.width(5.dp)) }
+                    Text(s?.name ?: tag.serverName ?: "Сервер", color = RiftText, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    Spacer(Modifier.width(8.dp))
+                    TagChip(tag.copy(serverId = null), large = true)
+                }
+                if (!s?.description.isNullOrBlank()) Text(s!!.description!!, color = RiftMuted, fontSize = 13.sp, maxLines = 3,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.offset(y = (-10).dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(RiftOnline)); Spacer(Modifier.width(5.dp))
+                    Text("${s?.membersOnline ?: 0} в сети", color = RiftMuted, fontSize = 12.sp)
+                    Spacer(Modifier.width(12.dp))
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(RiftFaint)); Spacer(Modifier.width(5.dp))
+                    Text("${s?.membersTotal ?: joined?.membersTotal ?: 0} участников", color = RiftMuted, fontSize = 12.sp)
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        PillButton(if (joined != null) "Открыть сервер" else "Вступить на сервер", Modifier.fillMaxWidth(), primary = true, enabled = !busy) {
+            close()
+            if (joined != null) viewModel.openConversation(joined) else viewModel.joinPublicServer(serverId)
+        }
+        Spacer(Modifier.height(8.dp))
+        PillButton(if (mine) "Тег уже стоит" else "Использовать тег", Modifier.fillMaxWidth(), enabled = !busy && !mine) {
+            busy = true
+            scope.launch {
+                app.rift.messenger.data.ServerAdmin.setGuildTag(serverId)
+                    .onSuccess { state.me?.id?.let { Social.loadUser(it) }; close() }
+                    .onFailure { note = if (joined == null) "Сначала вступите на сервер, чтобы носить его тег." else (it.message ?: "Не удалось поставить тег") }
+                busy = false
+            }
+        }
+        note?.let { Text(it, color = RiftDnd, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)) }
+        Spacer(Modifier.height(4.dp))
+    })
 }
