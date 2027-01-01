@@ -943,27 +943,63 @@ private fun ModelPicker(current: String, unlocked: (String) -> Boolean, onDismis
  */
 @Composable
 private fun AgentText(raw: String) {
-    val text = remember(raw) { tidySpaces(raw) }
-    val blocks = remember(text) { text.split(Regex("\\n{2,}")).map { it.trimEnd() }.filter { it.isNotBlank() } }
+    // Сначала делим по ``` — код не трогаем и не режем по пустым строкам.
+    val parts = remember(raw) {
+        raw.split("```").mapIndexed { i, chunk -> (i % 2 == 1) to chunk }.filter { it.second.isNotBlank() }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        blocks.forEach { block ->
-            if (block.startsWith("```")) {
-                val code = block.removePrefix("```").substringAfter('\n', "").removeSuffix("```").trimEnd()
+        parts.forEach { (isCode, chunk) ->
+            if (isCode) {
+                val code = (if (chunk.contains('\n')) chunk.substringAfter('\n') else chunk).trimEnd()
                 Text(code, color = RiftText, fontSize = 13.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(RiftPanelRaised).horizontalScroll(rememberScrollState()).padding(10.dp))
             } else {
-                Text(inlineMarkdown(block), color = RiftText, fontSize = 15.sp, lineHeight = 21.sp)
+                chunk.split(Regex("\\n{2,}")).map { it.trim('\n').trimEnd() }.filter { it.isNotBlank() }.forEach { block ->
+                    Text(inlineMarkdown(tidySpaces(block)), color = RiftText, fontSize = 15.sp, lineHeight = 21.sp)
+                }
             }
         }
     }
 }
 
-private fun tidySpaces(raw: String): String = raw
-    .replace('\u00A0', ' ')
-    .replace(Regex("[\u200B\u200C\u200D\uFEFF]"), "")
-    // «слово.Слово», «слово,слово» — только для кириллицы, чтобы не ломать ссылки и имена файлов.
-    .replace(Regex("([а-яё])([.!?…])([А-ЯЁ])"), "$1$2 $3")
-    .replace(Regex("([а-яёА-ЯЁ])([,;:])([а-яёА-ЯЁ])"), "$1$2 $3")
+/** Ссылки, почта и пути: внутри них пробелы не вставляем. */
+private val KEEP_TOKEN = Regex("""(?:https?://|www\.)\S+|\S+@\S+\.\S+|\S*[/\\]\S+""")
+
+private val SPACE_RULES: List<Pair<Regex, String>> = listOf(
+    // Русский: «слово.Слово», «слово,слово»
+    Regex("([а-яё])([.!?…])([А-ЯЁ])") to "$1$2 $3",
+    Regex("([а-яёА-ЯЁ])([,;:])([а-яёА-ЯЁ])") to "$1$2 $3",
+    // Английский: «word.Word» (не трогаем e.g., U.S., .NET), «word,word», «note:Text»
+    Regex("([a-z]{2,})([.!?])([A-Z][a-z])") to "$1$2 $3",
+    Regex("([a-zA-Z]{2,})([,;])([a-zA-Z]{2,})") to "$1$2 $3",
+    Regex("([a-zA-Z]{2,}):([A-Z][a-z])") to "$1: $2",
+    // Стык языков: «word.Слово», «слово.Word», «word,слово»
+    Regex("([a-zA-Z])([.!?,;:])([А-ЯЁа-яё])") to "$1$2 $3",
+    Regex("([а-яёА-ЯЁ])([.!?,;:])([A-Za-z]{2,})") to "$1$2 $3",
+    // Закрывающая скобка или кавычка перед словом: «(text)and» → «(text) and»
+    Regex("([a-zA-Zа-яёА-ЯЁ]{2,}[)»”])([a-zA-Zа-яёА-ЯЁ]{2,})") to "$1 $2",
+)
+
+private fun tidySpaces(raw: String): String {
+    val clean = raw.replace('\u00A0', ' ').replace(Regex("[\u200B\u200C\u200D\uFEFF]"), "")
+    // Части в `обратных кавычках` — это код, оставляем как есть.
+    return clean.split('`').mapIndexed { i, part -> if (i % 2 == 1) part else fixPlain(part) }.joinToString("`")
+}
+
+private fun fixPlain(text: String): String {
+    val out = StringBuilder()
+    var last = 0
+    KEEP_TOKEN.findAll(text).forEach { m ->
+        out.append(applyRules(text.substring(last, m.range.first)))
+        out.append(m.value)
+        last = m.range.last + 1
+    }
+    out.append(applyRules(text.substring(last)))
+    return out.toString()
+}
+
+private fun applyRules(text: String): String =
+    SPACE_RULES.fold(text) { acc, (re, to) -> re.replace(acc, to) }
 
 private fun inlineMarkdown(block: String): androidx.compose.ui.text.AnnotatedString = androidx.compose.ui.text.buildAnnotatedString {
     val lines = block.lines()
