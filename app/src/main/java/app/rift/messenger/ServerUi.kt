@@ -234,9 +234,15 @@ private fun ChannelRow(
         ) {
             McIcon(channelIcon(channel), 18.dp, tint = if (selected) RiftText else RiftFaint)
             Spacer(Modifier.width(8.dp))
-            Text(channel.name, color = when { selected -> RiftText; muted -> RiftFaint; else -> RiftMuted }, fontSize = 15.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            val unread = if (selected || muted) 0 else channel.unreadCount
+            Text(channel.name, color = when { selected || unread > 0 -> RiftText; muted -> RiftFaint; else -> RiftMuted }, fontSize = 15.sp,
+                fontWeight = if (selected || unread > 0) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (muted) McIcon("newchatV2/MenuIcons/turnOffNotifications.svg", 13.dp, tint = RiftFaint)
+            val badge = if (selected || muted) 0 else if (channel.mentionCount > 0) channel.mentionCount else channel.unreadCount
+            if (badge > 0) Box(Modifier.padding(start = 6.dp).clip(CircleShape).background(if (channel.mentionCount > 0) RiftDnd else RiftPanelRaised)
+                .padding(horizontal = 6.dp, vertical = 1.dp)) {
+                Text(if (badge > 99) "99+" else badge.toString(), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
             val limit = channel.userLimit ?: 0
             if (channel.isVoice && limit > 0) {
                 Text("${channel.members.size}/$limit", color = RiftMuted, fontSize = 11.sp,

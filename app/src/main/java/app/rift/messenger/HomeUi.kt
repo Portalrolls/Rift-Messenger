@@ -111,9 +111,19 @@ private fun ServerRail(
                 McIcon("tabs/home.svg", 22.dp, tint = Color.White, description = "Главная")
             }
         }
+        // Непрочитанные ЛС и группы — отдельными иконками под «Главной», со счётчиком, как в Discord.
+        state.conversations.filter { !it.isServer && it.unreadCount > 0 }
+            .sortedByDescending { it.lastMessage?.createdAt ?: 0L }.take(6).forEach { conv ->
+                val peer = conv.peer?.let { state.person(it.id) ?: it }
+                RailItem(selected = false, badge = conv.unreadCount, onClick = { onServer(conv) }) {
+                    if (peer != null) FaceAvatar(peer, 46.dp)
+                    else ImageAvatar(resolveMessengerAssetUrl(conv.avatarUrl), conv.title ?: "Группа", 46.dp, shape = RoundedCornerShape(0.dp))
+                }
+            }
         HorizontalDivider(Modifier.width(30.dp).padding(vertical = 6.dp), color = RiftPanelRaised, thickness = 2.dp)
         servers.forEach { conv ->
-            RailItem(selected = conv.id == selectedServer, badge = conv.mentionCount, dot = conv.unreadCount > 0, onClick = { onServer(conv) }) {
+            // Счётчик: упоминания, а если их нет — все непрочитанные.
+            RailItem(selected = conv.id == selectedServer, badge = if (conv.mentionCount > 0) conv.mentionCount else conv.unreadCount, dot = conv.unreadCount > 0, onClick = { onServer(conv) }) {
                 val url = resolveMessengerAssetUrl(conv.avatarUrl ?: social[conv.id]?.avatarUrl)
                 if (url.isNotBlank()) AsyncImage(url, conv.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 else Box(Modifier.fillMaxSize().background(RiftPanelRaised), contentAlignment = Alignment.Center) {

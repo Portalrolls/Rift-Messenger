@@ -260,7 +260,9 @@ internal object Parse {
             channelKind = o.str("channelKind", "channel_kind"),
             slowmodeSeconds = o.int("slowmodeSeconds", "slowmode_seconds") ?: 0,
             isNsfw = o.bool("isNsfw", "is_nsfw") ?: false,
-            bannerUrl = o.str("bannerUrl", "banner_url")
+            bannerUrl = o.str("bannerUrl", "banner_url"),
+            unreadCount = o.int("unreadCount", "unread_count") ?: 0,
+            mentionCount = o.int("mentionCount", "mention_count") ?: 0
         )
     }
 

@@ -194,7 +194,9 @@ data class Channel(
     val channelKind: String? = null,
     val slowmodeSeconds: Int = 0,
     val isNsfw: Boolean = false,
-    val bannerUrl: String? = null
+    val bannerUrl: String? = null,
+    val unreadCount: Int = 0,
+    val mentionCount: Int = 0
 ) {
     val isVoice: Boolean get() = kind == "voice"
 }

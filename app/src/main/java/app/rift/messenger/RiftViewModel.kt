@@ -366,6 +366,13 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
                             typing = cur.typing - (message.senderId ?: ""))
                         if (!mine) viewModelScope.launch { repository.markConversationRead(conversationId!!) }
                     }
+                    // Другой канал открытого сервера: счётчик на канале растёт сразу.
+                    if (!mine && isActive && !sameChannel && channelId != null) {
+                        val d = _state.value.serverDetails
+                        if (d != null) _state.value = _state.value.copy(serverDetails = d.copy(channels = d.channels.copy(channels = d.channels.channels.map {
+                            if (it.id == channelId) it.copy(unreadCount = it.unreadCount + 1) else it
+                        })))
+                    }
                     if (!mine && !(isActive && sameChannel && appVisible) && !(!appVisible && BackgroundSync.running)) notifyIncoming(conversationId, channelId, message)
                 }
                 refreshConversationsQuietly()
@@ -580,8 +587,13 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectChannel(channelId: String) {
         val conversation = _state.value.activeConversation ?: return
+        val details = _state.value.serverDetails
         _state.value = _state.value.copy(
             selectedChannelId = channelId,
+            // Открыли канал — его счётчик гаснет сразу, не дожидаясь сервера.
+            serverDetails = details?.copy(channels = details.channels.copy(channels = details.channels.channels.map {
+                if (it.id == channelId) it.copy(unreadCount = 0, mentionCount = 0) else it
+            })),
             messages = emptyList(),
             loading = true,
             historyEnd = false,
