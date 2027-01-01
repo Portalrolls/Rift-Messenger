@@ -2,13 +2,6 @@ pluginManagement {
     repositories {
         google()
         mavenCentral()
-        // Required by MSAL's transitive Surface Duo display-mask artifact.
-        maven {
-            url = uri("https://pkgs.dev.azure.com/MicrosoftDeviceSDK/DuoSDK-Public/_packaging/Duo-SDK-Feed/maven/v1")
-            content {
-                includeGroup("com.microsoft.device.display")
-            }
-        }
         gradlePluginPortal()
     }
 }
@@ -18,6 +11,13 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // MSAL 8.6.0 pulls this Microsoft-hosted runtime artifact transitively.
+        maven {
+            url = uri("https://pkgs.dev.azure.com/MicrosoftDeviceSDK/DuoSDK-Public/_packaging/Duo-SDK-Feed/maven/v1")
+            content {
+                includeGroup("com.microsoft.device.display")
+            }
+        }
     }
 }
 
