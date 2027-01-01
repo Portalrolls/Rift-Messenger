@@ -1,6 +1,6 @@
 package app.rift.messenger
 
-import android.app.Activity
+import android.Manifest
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -50,6 +50,8 @@ import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.HeadsetMic
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
@@ -874,6 +876,12 @@ private fun ChatScreen(
     val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(viewModel::sendAttachment)
     }
+    val microphonePermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) viewModel.startVoiceRecording()
+        else viewModel.showError("Для записи голосового сообщения нужен доступ к микрофону.")
+    }
 
     Column(Modifier.fillMaxSize().background(RiftBg)) {
         Row(
@@ -951,6 +959,23 @@ private fun ChatScreen(
             }
         }
 
+        if (state.isRecording) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp)
+                    .clip(RoundedCornerShape(11.dp)).background(Color(0xFF2A1B20))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(RiftRed))
+                Spacer(Modifier.width(8.dp))
+                Text("Идёт запись…", color = RiftRed, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.weight(1f))
+                val minutes = state.recordingSeconds / 60
+                val seconds = state.recordingSeconds % 60
+                Text("%02d:%02d".format(minutes, seconds), color = RiftText, fontSize = 11.sp)
+            }
+        }
+
         if (replyPreview != null) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
@@ -995,12 +1020,12 @@ private fun ChatScreen(
                     )
                     DropdownMenuItem(
                         text = { Text("Изображение", color = RiftText) },
-                        leadingIcon = { Icon(Icons.Default.Add, null, tint = RiftMuted) },
+                        leadingIcon = { Icon(Icons.Default.Image, null, tint = RiftMuted) },
                         onClick = { plusExpanded = false; imagePicker.launch(arrayOf("image/*")) }
                     )
                     DropdownMenuItem(
                         text = { Text("Видео", color = RiftText) },
-                        leadingIcon = { Icon(Icons.Default.HeadsetMic, null, tint = RiftMuted) },
+                        leadingIcon = { Icon(Icons.Default.Movie, null, tint = RiftMuted) },
                         onClick = { plusExpanded = false; videoPicker.launch(arrayOf("video/*")) }
                     )
                 }
@@ -1010,6 +1035,7 @@ private fun ChatScreen(
                 value = draft,
                 onValueChange = { draft = it },
                 modifier = Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 8.dp),
+                enabled = !state.isRecording,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = RiftText, fontSize = 14.sp),
                 decorationBox = { inner ->
                     Box {
@@ -1027,7 +1053,7 @@ private fun ChatScreen(
 
             Box {
                 IconButton(onClick = { emojiExpanded = true }, modifier = Modifier.size(36.dp)) {
-                    RiftSvgIcon(R.raw.upstream_emoji, "Эмодзи", 19.dp)
+                    RiftSvgIcon(R.raw.upstream_composer_emoji, "Эмодзи", 19.dp)
                 }
                 DropdownMenu(
                     expanded = emojiExpanded,
@@ -1044,7 +1070,25 @@ private fun ChatScreen(
             }
 
             IconButton(
-                enabled = draft.isNotBlank() && !state.busy,
+                enabled = !state.busy,
+                onClick = {
+                    if (state.isRecording) {
+                        viewModel.stopVoiceRecording(send = true)
+                    } else {
+                        microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                },
+                modifier = Modifier.size(36.dp)
+            ) {
+                RiftSvgIcon(
+                    R.raw.upstream_composer_microphone,
+                    if (state.isRecording) "Остановить и отправить запись" else "Записать голосовое сообщение",
+                    19.dp
+                )
+            }
+
+            IconButton(
+                enabled = draft.isNotBlank() && !state.busy && !state.isRecording,
                 onClick = {
                     viewModel.sendText(draft, replyTo)
                     draft = ""
