@@ -2468,7 +2468,7 @@ private fun MemberListDialog(
                                     )
                                     DropdownMenuItem(
                                         text = { Text("Заглушить на час", color = RiftText, fontSize = 12.sp) },
-                                        leadingIcon = { RiftSvgIcon(R.raw.upstream_channel_settings, null, 16.dp) },
+                                        leadingIcon = { RiftSvgIcon(R.raw.upstream_turn_off_notifications, null, 16.dp) },
                                         onClick = {
                                             pendingMember = member
                                             pendingAction = "mute"
@@ -2640,16 +2640,20 @@ private fun RiftVoiceControlsPanel(
                 }
                 IconButton(onClick = onMute) {
                     RiftSvgIcon(
-                        R.raw.upstream_composer_microphone,
+                        if (state.muted) R.raw.upstream_voice_mic_muted else R.raw.upstream_voice_mic,
                         if (state.muted) "Включить микрофон" else "Выключить микрофон",
                         18.dp
                     )
                 }
                 IconButton(onClick = onSpeaker) {
-                    RiftSvgIcon(R.raw.upstream_call, "Переключить динамик", 18.dp)
+                    RiftSvgIcon(
+                        if (state.speakerphone) R.raw.upstream_voice_sound else R.raw.upstream_voice_sound_muted,
+                        "Переключить динамик",
+                        18.dp
+                    )
                 }
                 IconButton(onClick = onHangup) {
-                    Icon(Icons.Default.Close, contentDescription = "Завершить звонок", tint = RiftRed)
+                    RiftSvgIcon(R.raw.upstream_voice_call_end, "Завершить звонок", 18.dp)
                 }
             }
             if (!state.error.isNullOrBlank()) {
