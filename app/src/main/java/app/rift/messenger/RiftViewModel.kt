@@ -1,0 +1,271 @@
+package app.rift.messenger
+
+import android.app.Application
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Base64
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import app.rift.messenger.auth.MinecraftAuthService
+import app.rift.messenger.data.ApiFactory
+import app.rift.messenger.data.AttachmentUpload
+import app.rift.messenger.data.Conversation
+import app.rift.messenger.data.MessengerMessage
+import app.rift.messenger.data.MessengerRepository
+import app.rift.messenger.data.MessengerUser
+import app.rift.messenger.security.TokenVault
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class RiftUiState(
+    val authenticated: Boolean = false,
+    val loading: Boolean = false,
+    val busy: Boolean = false,
+    val error: String? = null,
+    val me: MessengerUser? = null,
+    val conversations: List<Conversation> = emptyList(),
+    val friends: List<MessengerUser> = emptyList(),
+    val activeConversation: Conversation? = null,
+    val messages: List<MessengerMessage> = emptyList(),
+    val selectedChannelId: String? = null,
+    val search: String = "",
+    val favorites: Set<String> = emptySet(),
+    val hiddenMessages: Set<String> = emptySet(),
+    val profile: MessengerUser? = null
+)
+
+class RiftViewModel(application: Application) : AndroidViewModel(application) {
+    private val vault = TokenVault(application)
+    private val repository = MessengerRepository(ApiFactory.create(vault), vault)
+    private val minecraftAuth = MinecraftAuthService()
+
+    private val local = application.getSharedPreferences("rift_local_state", 0)
+    private val _state = MutableStateFlow(
+        RiftUiState(
+            authenticated = !vault.readToken().isNullOrBlank(),
+            favorites = local.getStringSet("favorites", emptySet())?.toSet().orEmpty(),
+            hiddenMessages = local.getStringSet("hidden_messages", emptySet())?.toSet().orEmpty()
+        )
+    )
+    val state: StateFlow<RiftUiState> = _state.asStateFlow()
+
+    init {
+        if (_state.value.authenticated) refreshAll()
+    }
+
+    fun dismissError() {
+        _state.value = _state.value.copy(error = null)
+    }
+
+    fun setSearch(value: String) {
+        _state.value = _state.value.copy(search = value)
+    }
+
+    fun completeMicrosoftSignIn(msaAccessToken: String) {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, error = null)
+            val result = runCatching {
+                val minecraft = minecraftAuth.exchangeMicrosoftToken(msaAccessToken)
+                val session = repository.createMessengerSession(
+                    minecraft.accessToken,
+                    minecraft.skinUrl
+                ).getOrThrow()
+                _state.value = _state.value.copy(
+                    authenticated = true,
+                    me = session.user,
+                    busy = false
+                )
+                refreshAll()
+            }
+            result.onFailure {
+                _state.value = _state.value.copy(
+                    busy = false,
+                    error = it.message ?: "Не удалось подключиться к MC-Messenger."
+                )
+            }
+        }
+    }
+
+    fun refreshAll() {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(loading = true, error = null)
+            val meResult = repository.loadMe()
+            val chatsResult = repository.loadConversations()
+            val friendsResult = repository.loadFriends()
+
+            _state.value = _state.value.copy(
+                loading = false,
+                me = meResult.getOrNull() ?: _state.value.me,
+                conversations = chatsResult.getOrNull().orEmpty(),
+                friends = friendsResult.getOrNull()?.friends.orEmpty(),
+                authenticated = chatsResult.isSuccess
+            )
+            chatsResult.exceptionOrNull()?.let {
+                _state.value = _state.value.copy(error = it.message ?: "Не удалось загрузить переписки.")
+            }
+        }
+    }
+
+    fun openConversation(conversation: Conversation, channelId: String? = null) {
+        _state.value = _state.value.copy(
+            activeConversation = conversation,
+            selectedChannelId = channelId,
+            messages = emptyList(),
+            loading = true,
+            error = null
+        )
+        viewModelScope.launch {
+            repository.loadMessages(conversation.id, channelId).onSuccess { messages ->
+                _state.value = _state.value.copy(
+                    messages = messages.sortedBy { it.createdAt ?: 0L },
+                    loading = false
+                )
+            }.onFailure {
+                _state.value = _state.value.copy(
+                    loading = false,
+                    error = it.message ?: "Не удалось открыть переписку."
+                )
+            }
+        }
+    }
+
+    fun openDirectMessage(user: MessengerUser) {
+        val userId = user.id ?: return
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, error = null)
+            repository.openDm(userId).onSuccess { conversation ->
+                _state.value = _state.value.copy(busy = false)
+                openConversation(conversation)
+                refreshAll()
+            }.onFailure {
+                _state.value = _state.value.copy(busy = false, error = it.message)
+            }
+        }
+    }
+
+    fun closeConversation() {
+        _state.value = _state.value.copy(activeConversation = null, messages = emptyList(), selectedChannelId = null)
+    }
+
+    fun sendText(text: String, replyToId: String? = null) {
+        val conversation = _state.value.activeConversation ?: return
+        val value = text.trim()
+        if (value.isEmpty()) return
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true)
+            repository.send(conversation.id, value, _state.value.selectedChannelId, replyToId)
+                .onSuccess { refreshMessages() }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+            _state.value = _state.value.copy(busy = false)
+        }
+    }
+
+    fun sendAttachment(uri: Uri) {
+        val context = getApplication<Application>()
+        val conversation = _state.value.activeConversation ?: return
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, error = null)
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+                    val name = context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                        val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (column >= 0 && cursor.moveToFirst()) cursor.getString(column) else null
+                    } ?: "attachment"
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("Не удалось прочитать выбранный файл.")
+                    require(bytes.size <= 12 * 1024 * 1024) { "Файл больше лимита 12 МБ." }
+                    AttachmentUpload(name, mime, Base64.encodeToString(bytes, Base64.NO_WRAP))
+                }
+            }
+            result.onSuccess { attachment ->
+                repository.send(
+                    conversation.id,
+                    attachment.name,
+                    _state.value.selectedChannelId,
+                    attachment = attachment
+                ).onSuccess { refreshMessages() }
+                    .onFailure { _state.value = _state.value.copy(error = it.message) }
+            }.onFailure {
+                _state.value = _state.value.copy(error = it.message)
+            }
+            _state.value = _state.value.copy(busy = false)
+        }
+    }
+
+    fun toggleFavorite(messageId: String) {
+        val next = _state.value.favorites.toMutableSet()
+        if (!next.add(messageId)) next.remove(messageId)
+        local.edit().putStringSet("favorites", next).apply()
+        _state.value = _state.value.copy(favorites = next)
+    }
+
+    fun deleteForMe(messageId: String) {
+        val next = _state.value.hiddenMessages.toMutableSet()
+        next.add(messageId)
+        local.edit().putStringSet("hidden_messages", next).apply()
+        _state.value = _state.value.copy(hiddenMessages = next)
+    }
+
+    fun deleteForEveryone(messageId: String) {
+        val conversation = _state.value.activeConversation ?: return
+        viewModelScope.launch {
+            repository.deleteForEveryone(conversation.id, messageId)
+                .onSuccess { refreshMessages() }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+        }
+    }
+
+    fun editMessage(messageId: String, text: String) {
+        val conversation = _state.value.activeConversation ?: return
+        viewModelScope.launch {
+            repository.edit(conversation.id, messageId, text)
+                .onSuccess { refreshMessages() }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+        }
+    }
+
+    fun react(messageId: String, emoji: String) {
+        val conversation = _state.value.activeConversation ?: return
+        viewModelScope.launch {
+            repository.react(conversation.id, messageId, emoji)
+                .onSuccess { refreshMessages() }
+                .onFailure { _state.value = _state.value.copy(error = it.message) }
+        }
+    }
+
+    fun openProfile(userId: String) {
+        viewModelScope.launch {
+            repository.loadProfile(userId).onSuccess {
+                _state.value = _state.value.copy(profile = it)
+            }.onFailure {
+                _state.value = _state.value.copy(error = it.message)
+            }
+        }
+    }
+
+    fun closeProfile() {
+        _state.value = _state.value.copy(profile = null)
+    }
+
+    private fun refreshMessages() {
+        val active = _state.value.activeConversation ?: return
+        viewModelScope.launch {
+            repository.loadMessages(active.id, _state.value.selectedChannelId).onSuccess { items ->
+                _state.value = _state.value.copy(messages = items.sortedBy { it.createdAt ?: 0L })
+            }
+        }
+    }
+
+    fun signOut() {
+        repository.signOut()
+        _state.value = RiftUiState(
+            favorites = _state.value.favorites,
+            hiddenMessages = _state.value.hiddenMessages
+        )
+    }
+}
