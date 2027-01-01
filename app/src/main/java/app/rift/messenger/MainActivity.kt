@@ -187,8 +187,7 @@ private fun RiftApp(
                         viewModel.closeProfile()
                         viewModel.openDirectMessage(state.profile)
                     },
-                    onSignOut = viewModel::signOut,
-                onSetPresence = viewModel::setPresence
+                    onSignOut = viewModel::signOut
                 )
                 state.activeConversation != null -> ChatScreen(
                     state = state,
@@ -200,6 +199,7 @@ private fun RiftApp(
                     state = state,
                     viewModel = viewModel,
                     tab = tab,
+                    onSetPresence = viewModel::setPresence,
                     onTabChange = { next ->
                         tab = next
                         if (next == RiftTab.PROFILE) {
@@ -339,7 +339,8 @@ private fun ScaffoldHome(
     state: RiftUiState,
     viewModel: RiftViewModel,
     tab: RiftTab,
-    onTabChange: (RiftTab) -> Unit
+    onTabChange: (RiftTab) -> Unit,
+    onSetPresence: (String) -> Unit
 ) {
     androidx.compose.material3.Scaffold(
         containerColor = RiftBg,
@@ -384,7 +385,8 @@ private fun ScaffoldHome(
                 title = tab.title,
                 user = state.me,
                 onRefresh = viewModel::refreshAll,
-                onSignOut = viewModel::signOut
+                onSignOut = viewModel::signOut,
+                onSetPresence = onSetPresence
             )
             SearchField(
                 value = state.search,
