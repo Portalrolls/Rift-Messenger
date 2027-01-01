@@ -191,6 +191,12 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
 
         when (eventName) {
             "message" -> {
+                val sender = nestedMessage?.get("senderId")?.takeIf { it.isJsonPrimitive }?.asString
+                if (sender != null && sender != _state.value.me?.id && conversationId != _state.value.activeConversation?.id) {
+                    val name = nestedMessage.get("senderUsername")?.takeIf { it.isJsonPrimitive }?.asString
+                    val body = nestedMessage.get("body")?.takeIf { it.isJsonPrimitive }?.asString
+                    notifyMessage(getApplication(), name ?: "Новое сообщение", body ?: "Вложение")
+                }
                 val activeId = _state.value.activeConversation?.id
                 if (conversationId != null && conversationId == activeId) {
                     refreshMessages()

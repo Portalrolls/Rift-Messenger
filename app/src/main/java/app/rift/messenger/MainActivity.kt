@@ -116,6 +116,7 @@ import app.rift.messenger.data.MessengerSticker
 import app.rift.messenger.data.Channel
 import app.rift.messenger.data.ChannelCategory
 import coil3.compose.AsyncImage
+import coil3.request.transformations
 import com.airbnb.lottie.LottieComposition
 import com.airbnb.lottie.compose.LottieAnimation
 import com.airbnb.lottie.compose.LottieConstants
@@ -131,7 +132,7 @@ private val RiftPanelRaised = Color(0xFF2B2D32)
 private val RiftPanelSoft = Color(0xFF232428)
 private val RiftText = Color(0xFFF2F3F5)
 private val RiftMuted = Color(0xFF949BA4)
-private val RiftRed = Color(0xFFED4245)
+private val RiftRed get() = RiftPrefs.accent
 private val RiftBlue = Color(0xFF3BA5EC)
 private val RiftOnline = Color(0xFF3BA55D)
 private val RiftBorder = Color(0xFF26272C)
@@ -168,6 +169,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         microsoftSignIn = MicrosoftSignInManager()
+        RiftPrefs.init(this)
+        if (android.os.Build.VERSION.SDK_INT >= 33 && savedInstanceState == null) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
         setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
             RiftApp(
@@ -251,7 +256,8 @@ private fun RiftApp(
                     onBack = viewModel::closeConversation,
                     onOpenProfile = { viewModel.openProfile(it) }
                 )
-                else -> ScaffoldHome(
+                else -> MainShell {
+                    ScaffoldHome(
                     state = state,
                     viewModel = viewModel,
                     tab = tab,
@@ -260,7 +266,10 @@ private fun RiftApp(
                         tab = next
                     }
                 )
-            } }
+                    }
+            }
+            if (RiftPrefs.snow) Snow()
+            }
         }
     }
 
@@ -306,6 +315,37 @@ private fun RiftApp(
         )
     }
 
+}
+
+@Composable
+private fun MainShell(chat: @Composable () -> Unit) {
+    var section by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
+    BackHandler(enabled = section != 0) { section = 0 }
+    Column(Modifier.fillMaxSize()) {
+        Box(Modifier.weight(1f)) {
+            androidx.compose.animation.Crossfade(
+                targetState = section,
+                animationSpec = androidx.compose.animation.core.tween(if (RiftPrefs.animations) 180 else 0),
+                label = "section"
+            ) {
+                when (it) { 0 -> chat(); 1 -> NewsScreen(); else -> SettingsScreen() }
+            }
+        }
+        NavigationBar(containerColor = RiftPanel, windowInsets = WindowInsets(0, 0, 0, 0)) {
+            listOf("Чат", "Новости", "Настройки").forEachIndexed { index, label ->
+                NavigationBarItem(
+                    selected = section == index,
+                    onClick = { section = index },
+                    icon = {
+                        if (index == 2) Icon(Icons.Default.Settings, null, Modifier.size(20.dp))
+                        else RiftSvgIcon(if (index == 0) R.raw.upstream_chat else R.raw.upstream_news, null, 20.dp)
+                    },
+                    label = { Text(label) },
+                    colors = androidx.compose.material3.NavigationBarItemDefaults.colors(indicatorColor = RiftRed.copy(alpha = 0.35f))
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -2625,7 +2665,9 @@ private fun RiftAvatar(url: String?, label: String, size: androidx.compose.ui.un
     ) {
         if (!url.isNullOrBlank()) {
             AsyncImage(
-                model = url,
+                model = coil3.request.ImageRequest.Builder(LocalContext.current).data(url)
+                    .size(coil3.size.Size.ORIGINAL)
+                    .transformations(HeadTransformation()).build(),
                 contentDescription = label,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
