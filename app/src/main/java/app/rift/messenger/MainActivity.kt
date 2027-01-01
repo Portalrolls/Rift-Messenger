@@ -358,7 +358,7 @@ private fun RiftApp(
                                                 SocialFeedHeader()
                                                 Box(Modifier.weight(1f)) { NewsScreen(me = state.me, onOpenProfile = { profileCard = it }) }
                                             }
-                                            SocialTab.PIXI -> app.rift.messenger.agent.PixiAgentScreen(myName = state.me?.shownName.orEmpty(), onBack = { socialTab = SocialTab.FEED })
+                                            SocialTab.PIXI -> app.rift.messenger.agent.PixiAgentScreen(myName = state.me?.shownName.orEmpty(), onBack = { socialTab = SocialTab.FEED }, bridge = viewModel.pixiBridge, onOpenChat = { socialTab = SocialTab.CHATS; chatOpen = true })
                                             SocialTab.MENU -> SocialMenu(state) { item ->
                                                 when (item) {
                                                     "friends" -> { homePage = HomePage.FRIENDS; socialTab = SocialTab.CHATS }
@@ -411,7 +411,7 @@ private fun RiftApp(
                                     androidx.compose.material3.HorizontalDivider(color = RiftBorder)
                                     Box(Modifier.weight(1f)) { NewsScreen(me = state.me, onOpenProfile = { profileCard = it }) }
                                 }
-                                Section.AGENT -> app.rift.messenger.agent.PixiAgentScreen(myName = state.me?.shownName.orEmpty(), onBack = { section = Section.CHATS })
+                                Section.AGENT -> app.rift.messenger.agent.PixiAgentScreen(myName = state.me?.shownName.orEmpty(), onBack = { section = Section.CHATS }, bridge = viewModel.pixiBridge, onOpenChat = { section = Section.CHATS; chatOpen = true })
                                 Section.SKINS -> Box(Modifier.fillMaxSize().navigationBarsPadding()) {
                                     SkinsScreen(state, viewModel, onBack = { section = Section.CHATS })
                                 }

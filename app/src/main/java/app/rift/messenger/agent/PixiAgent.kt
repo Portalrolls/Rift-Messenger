@@ -90,7 +90,7 @@ internal val PIXI_COLORS = listOf(
     "#3b93f0", "#8b5cf6", "#e152b0", "#a3a3a3", "#f1efe9"
 )
 
-internal data class AgentMsg(val role: String, val text: String, val images: List<String> = emptyList(), val reasoning: String = "", val error: Boolean = false)
+internal data class AgentMsg(val role: String, val text: String, val images: List<String> = emptyList(), val reasoning: String = "", val error: Boolean = false, val steps: List<AgentStep> = emptyList())
 
 internal data class AgentSession(
     val id: String,
@@ -120,7 +120,12 @@ internal object AgentStore {
                     createdAt = o.optLong("createdAt", System.currentTimeMillis()),
                     messages = (0 until msgs.length()).map { j ->
                         val m = msgs.getJSONObject(j)
-                        AgentMsg(m.optString("role"), m.optString("text"), reasoning = m.optString("reasoning"), error = m.optBoolean("error"))
+                        val st = m.optJSONArray("steps") ?: JSONArray()
+                        AgentMsg(m.optString("role"), m.optString("text"), reasoning = m.optString("reasoning"), error = m.optBoolean("error"),
+                            steps = (0 until st.length()).map { k ->
+                                val x = st.getJSONObject(k)
+                                AgentStep(x.optString("name"), x.optString("label"), x.optString("detail"), x.optBoolean("ok", true))
+                            })
                     }
                 )
             }.filter { it.id.isNotBlank() }
@@ -132,7 +137,8 @@ internal object AgentStore {
         sessions.forEach { s ->
             val msgs = JSONArray()
             s.messages.takeLast(120).forEach { m ->
-                msgs.put(JSONObject().put("role", m.role).put("text", m.text).put("reasoning", m.reasoning).put("error", m.error))
+                msgs.put(JSONObject().put("role", m.role).put("text", m.text).put("reasoning", m.reasoning).put("error", m.error)
+                    .put("steps", JSONArray().apply { m.steps.forEach { x -> put(JSONObject().put("name", x.name).put("label", x.label).put("detail", x.detail).put("ok", x.ok)) } }))
             }
             arr.put(JSONObject().put("id", s.id).put("name", s.name).put("shape", s.shape).put("color", s.color)
                 .put("createdAt", s.createdAt).put("messages", msgs))
@@ -204,26 +210,39 @@ internal object PixiApi {
         }.getOrDefault(false)
     }
 
-    /** Поток ответа: onDelta получает накопленный текст. Возвращает итог или ошибку. */
-    suspend fun chat(
+    /** Результат одного круга: текст, рассуждения и вызовы инструментов. */
+    internal class Round(val text: String, val reasoning: String, val calls: List<ToolCall>)
+
+    /** Сообщения для API из истории. Картинки — на последнем сообщении пользователя. */
+    fun wire(history: List<AgentMsg>, images: List<Pair<String, String>>, hint: String): JSONArray {
+        val messages = JSONArray()
+        val rows = history.filter { !it.error && it.text.isNotBlank() }.takeLast(24)
+        rows.forEachIndexed { i, m ->
+            val last = i == rows.lastIndex && m.role == "user"
+            messages.put(JSONObject().put("role", if (m.role == "user") "user" else "assistant").put("content", if (last) m.text + hint else m.text))
+        }
+        if (images.isNotEmpty() && messages.length() > 0) {
+            val last = messages.getJSONObject(messages.length() - 1)
+            val arr = JSONArray()
+            images.forEach { (mime, data) -> arr.put(JSONObject().put("mime", mime).put("data", data)) }
+            last.put("images", arr)
+        }
+        return messages
+    }
+
+    /**
+     * Один круг потока. Сервер шлёт в delta накопленный текст целиком (как watchStream в ПК-клиенте),
+     * поэтому заменяем, а не дописываем — отсюда раньше были задвоенные слова.
+     */
+    suspend fun round(
         model: String,
-        history: List<AgentMsg>,
-        images: List<Pair<String, String>>,
+        messages: JSONArray,
+        tools: JSONArray?,
         onDelta: (text: String, reasoning: String) -> Unit,
-    ): Result<AgentMsg> = withContext(Dispatchers.IO) {
+    ): Result<Round> = withContext(Dispatchers.IO) {
         runCatching {
-            val messages = JSONArray()
-            history.filter { !it.error && it.text.isNotBlank() }.takeLast(24).forEach { m ->
-                val row = JSONObject().put("role", if (m.role == "user") "user" else "assistant").put("content", m.text)
-                messages.put(row)
-            }
-            if (images.isNotEmpty() && messages.length() > 0) {
-                val last = messages.getJSONObject(messages.length() - 1)
-                val arr = JSONArray()
-                images.forEach { (mime, data) -> arr.put(JSONObject().put("mime", mime).put("data", data)) }
-                last.put("images", arr)
-            }
             val payload = JSONObject().put("messages", messages).put("clientVersion", CLIENT_VERSION).put("model", model)
+            if (tools != null && tools.length() > 0) payload.put("tools", tools)
             val eu = model == "pixi-2.0-pro" || model == "pixi-2.0-ultra" || model == "pixi-2.1-flash"
             val req = Request.Builder().url(url("api/ai/chat/stream", eu)).auth()
                 .header("Accept", "text/event-stream")
@@ -243,11 +262,12 @@ internal object PixiApi {
                             else -> o?.optString("error")?.ifBlank { null } ?: "Ошибка сервера: HTTP ${res.code}"
                         })
                     }
-                    val (t, r) = presentAnswer(o?.optString("reply").orEmpty(), o?.optString("reasoning").orEmpty())
-                    return@use AgentMsg("assistant", t.ifBlank { "Агент не ответил" }, reasoning = r)
+                    val reply = o?.optString("reply").orEmpty()
+                    val (t, r) = presentAnswer(reply, o?.optString("reasoning").orEmpty())
+                    return@use Round(t, r, parseCalls(o?.optJSONArray("toolCalls"), reply))
                 }
-                val text = StringBuilder()
-                val think = StringBuilder()
+                var text = ""
+                var think = ""
                 var done: JSONObject? = null
                 var failed = ""
                 val reader = source.charStream().buffered()
@@ -258,9 +278,9 @@ internal object PixiApi {
                     val ev = runCatching { JSONObject(trimmed.removePrefix("data:").trim()) }.getOrNull() ?: continue
                     when (ev.optString("type")) {
                         "delta" -> {
-                            text.append(ev.optString("text"))
-                            think.append(ev.optString("reasoning"))
-                            val (t, r) = presentAnswer(text.toString(), think.toString())
+                            text = merge(text, ev.optString("text"))
+                            think = merge(think, ev.optString("reasoning"))
+                            val (t, r) = presentAnswer(text, think)
                             onDelta(t, r)
                         }
                         "done" -> done = ev
@@ -268,21 +288,51 @@ internal object PixiApi {
                     }
                 }
                 if (failed.isNotBlank()) error(failed)
-                val live = stripTags(text.toString())
-                val final = stripTags(done?.optString("reply").orEmpty())
-                val settled = when {
-                    live.isBlank() -> final
-                    final.isBlank() || live.startsWith(final) -> live
-                    final.startsWith(live) -> final
-                    else -> live
-                }
-                val reason = listOf(done?.optString("reasoning").orEmpty(), think.toString()).maxByOrNull { it.length }.orEmpty()
+                val finalRaw = done?.optString("reply").orEmpty()
+                val live = stripTags(text)
+                val final = stripTags(finalRaw)
+                // Итог из done — главный, живой текст — только если done пуст.
+                val settled = if (final.isNotBlank()) final else live
+                val reason = listOf(done?.optString("reasoning").orEmpty(), think).maxByOrNull { it.length }.orEmpty()
                 val (t, r) = presentAnswer(settled, reason)
-                AgentMsg("assistant", t.ifBlank { "Агент не ответил. Попробуйте ещё раз." }, reasoning = r.take(8000))
+                Round(t, r.take(8000), parseCalls(done?.optJSONArray("toolCalls"), finalRaw.ifBlank { text }))
             }
         }
     }
+
+    /** Накопленный поток: новый кусок либо продолжает старый (замена), либо это приращение. */
+    private fun merge(old: String, piece: String): String = when {
+        piece.isEmpty() -> old
+        old.isEmpty() -> piece
+        piece.startsWith(old) -> piece
+        old.startsWith(piece) || old.endsWith(piece) && piece.length > 24 -> old
+        else -> old + piece
+    }
+
+    private fun parseCalls(arr: JSONArray?, raw: String): List<ToolCall> {
+        val out = ArrayList<ToolCall>()
+        if (arr != null) for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val f = o.optJSONObject("function") ?: o
+            val name = f.optString("name")
+            if (name.isBlank()) continue
+            val args = f.opt("arguments").let { if (it is JSONObject) it.toString() else it?.toString().orEmpty() }
+            out += ToolCall(o.optString("id").ifBlank { "call_${System.nanoTime()}_$i" }, name, args)
+        }
+        // Запасной путь: модель написала <tool_call>{json}</tool_call> прямо в тексте.
+        if (out.isEmpty()) Regex("(?s)<tool_call>(.*?)</tool_call>").findAll(raw).forEachIndexed { i, m ->
+            val o = runCatching { JSONObject(m.groupValues[1].trim()) }.getOrNull() ?: return@forEachIndexed
+            val name = o.optString("name")
+            if (name.isBlank()) return@forEachIndexed
+            val args = o.opt("arguments").let { if (it is JSONObject) it.toString() else it?.toString().orEmpty() }
+            out += ToolCall("call_${System.nanoTime()}_$i", name, args)
+        }
+        return out
+    }
 }
+
+/** Подсказка агенту про телефонный Rift: коротко, чтобы не тратить контекст. */
+private const val TOOL_HINT = "\n\n[Rift Android. Инструменты: web_search, fetch_url, github_repo, github_download, list_friends, list_chats, list_channels, find_target, read_messages, send_message (count до 100), open_chat. :ник: — неполный ник друга. Для действий в мессенджере вызывай инструменты, а не описывай их. Отвечай на языке пользователя, можно Markdown и таблицы.]"
 
 /** Убирает <think>…</think> и служебные теги инструментов из текста модели. */
 private fun stripTags(raw: String): String = raw
@@ -445,7 +495,7 @@ internal fun AgentHead(shape: String, color: String, size: Dp, modifier: Modifie
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun PixiAgentScreen(myName: String, onBack: () -> Unit) {
+internal fun PixiAgentScreen(myName: String, onBack: () -> Unit, bridge: PixiBridge? = null, onOpenChat: () -> Unit = onBack) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
@@ -489,6 +539,87 @@ internal fun PixiAgentScreen(myName: String, onBack: () -> Unit) {
         }
     }
 
+    var turnSeq by remember { mutableStateOf(0) }
+    var confirm by remember { mutableStateOf<Pair<String, kotlinx.coroutines.CompletableDeferred<Boolean>>?>(null) }
+
+    /** Шаги показываем сразу, поток текста — только для текущего хода (иначе висел старый пузырь). */
+    fun setLive(turn: Int, change: (AgentMsg) -> AgentMsg) {
+        if (turnSeq != turn || !busy) return
+        live = change(live ?: AgentMsg("assistant", ""))
+    }
+
+    suspend fun runAgentTurn(turn: Int, modelId: String, history: List<AgentMsg>, images: List<Pair<String, String>>, userText: String): AgentMsg {
+        val steps = ArrayList(live?.steps.orEmpty())
+        val hint = PixiTools.mentionHints(bridge?.state(), userText) + TOOL_HINT
+        val messages = PixiApi.wire(history, images, hint)
+        val seen = HashMap<String, Int>()
+        var text = ""
+        var reasoning = ""
+        for (roundNo in 0 until 10) {
+            val r = PixiApi.round(modelId, messages, PixiTools.schemas) { t, rs ->
+                scope.launch { setLive(turn) { it.copy(text = t, reasoning = rs) } }
+            }.getOrElse { return AgentMsg("assistant", it.message ?: "Не удалось получить ответ", error = true, steps = steps) }
+            text = r.text; reasoning = r.reasoning
+            if (r.calls.isEmpty()) break
+            val calls = JSONArray()
+            r.calls.forEach { c ->
+                calls.put(JSONObject().put("id", c.id).put("type", "function")
+                    .put("function", JSONObject().put("name", c.name).put("arguments", c.args.ifBlank { "{}" })))
+            }
+            messages.put(JSONObject().put("role", "assistant").put("content", JSONObject.NULL).put("tool_calls", calls))
+            for (c in r.calls) {
+                val args = runCatching { JSONObject(c.args.ifBlank { "{}" }) }.getOrDefault(JSONObject())
+                val label = PixiTools.label(c.name)
+                val detail = PixiTools.detail(c.name, args)
+                val key = c.name + args.toString()
+                val repeats = (seen[key] ?: 0) + 1
+                seen[key] = repeats
+                val result: JSONObject = if (repeats > 2) {
+                    JSONObject().put("error", "Этот вызов уже был. Используй прошлый результат и ответь.")
+                } else {
+                    val allowed = if (PixiTools.needsConfirm(c.name)) {
+                        val ask = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                        val count = args.optInt("count", 1).coerceIn(1, 100)
+                        confirm = ("Отправить «" + args.optString("text").take(200) + "»" + (if (count > 1) " $count раз" else "") +
+                            " в чат " + args.optString("to") + args.optString("channel").takeIf { it.isNotBlank() }?.let { " · #$it" }.orEmpty() + "?") to ask
+                        val ok = ask.await()
+                        confirm = null
+                        ok
+                    } else true
+                    if (!allowed) JSONObject().put("error", "Пользователь отменил отправку")
+                    else {
+                        val index = steps.size
+                        steps += AgentStep(c.name, label, detail, running = true)
+                        setLive(turn) { it.copy(steps = steps.toList()) }
+                        val res = PixiTools.run(context, bridge, c) { progress ->
+                            scope.launch {
+                                if (index < steps.size) steps[index] = steps[index].copy(detail = progress)
+                                setLive(turn) { it.copy(steps = steps.toList()) }
+                            }
+                        }
+                        val ok = !res.has("error") || res.optBoolean("ok", false)
+                        val finalDetail = when (c.name) {
+                            "send_message" -> res.optString("chat").ifBlank { detail }.let { chat ->
+                                val n = res.optInt("sent", 0); if (n > 1) "$n × $chat" else chat
+                            }
+                            "github_download" -> res.optString("saved").ifBlank { detail }
+                            "open_chat" -> res.optString("opened").ifBlank { detail }
+                            else -> detail
+                        }
+                        steps[index] = AgentStep(c.name, label, finalDetail, ok = ok)
+                        setLive(turn) { it.copy(steps = steps.toList()) }
+                        if (c.name == "open_chat" && ok) onOpenChat()
+                        res
+                    }
+                }
+                val payload = result.toString().let { if (it.length > 14000) it.take(14000) else it }
+                messages.put(JSONObject().put("role", "tool").put("tool_call_id", c.id).put("content", payload))
+            }
+            if (roundNo == 9) text = text.ifBlank { "Остановился: слишком много шагов подряд." }
+        }
+        return AgentMsg("assistant", text.ifBlank { if (steps.isNotEmpty()) "Готово." else "Агент не ответил. Попробуйте ещё раз." }, reasoning = reasoning, steps = steps.map { it.copy(running = false) })
+    }
+
     fun send() {
         val text = input.trim()
         if ((text.isBlank() && attached.isEmpty() && attachedFile == null) || busy) return
@@ -501,10 +632,11 @@ internal fun PixiAgentScreen(myName: String, onBack: () -> Unit) {
         update(base)
         val history = base.messages.dropLast(1) + AgentMsg("user", prompt.ifBlank { "Посмотри изображение" })
         busy = true
-        live = AgentMsg("assistant", "")
+        val turn = ++turnSeq
+        live = AgentMsg("assistant", "", steps = if (images.isNotEmpty()) listOf(AgentStep("view_image", PixiTools.label("view_image"), if (images.size > 1) "${images.size} шт." else "")) else emptyList())
         job = scope.launch {
-            val result = PixiApi.chat(activeModel.id, history, images) { t, r -> scope.launch { live = AgentMsg("assistant", t, reasoning = r) } }
-            val reply = result.getOrElse { AgentMsg("assistant", it.message ?: "Не удалось получить ответ", error = true) }
+            val reply = runAgentTurn(turn, activeModel.id, history, images, text)
+            if (turnSeq != turn) return@launch
             val fresh = sessions.firstOrNull { it.id == base.id } ?: base
             update(fresh.copy(messages = fresh.messages + reply))
             live = null
@@ -513,11 +645,13 @@ internal fun PixiAgentScreen(myName: String, onBack: () -> Unit) {
     }
 
     fun stop() {
+        turnSeq++
+        confirm?.second?.complete(false); confirm = null
         job?.cancel()
         val partial = live
         if (partial != null) {
             val fresh = sessions.firstOrNull { it.id == currentId } ?: session
-            update(fresh.copy(messages = fresh.messages + AgentMsg("assistant", partial.text.ifBlank { "Остановил." })))
+            update(fresh.copy(messages = fresh.messages + AgentMsg("assistant", partial.text.ifBlank { "Остановил." }, steps = partial.steps.map { it.copy(running = false) })))
         }
         live = null; busy = false
     }
@@ -552,7 +686,7 @@ internal fun PixiAgentScreen(myName: String, onBack: () -> Unit) {
 
             val list = rememberLazyListState()
             val rows = session.messages + listOfNotNull(live)
-            LaunchedEffect(rows.size, live?.text?.length) { if (rows.isNotEmpty()) list.animateScrollToItem(rows.size) }
+            LaunchedEffect(rows.size, live?.text?.length, live?.steps?.size) { if (rows.isNotEmpty()) list.animateScrollToItem(rows.size) }
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 item {
                     Column(Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -667,6 +801,15 @@ internal fun PixiAgentScreen(myName: String, onBack: () -> Unit) {
             model = row.id; AgentStore.setModel(context, row.id); showModels = false
         }
     }
+    confirm?.let { (question, ask) ->
+        ConfirmDialog(
+            title = "Pixi хочет отправить сообщение",
+            text = question,
+            confirm = "Отправить",
+            onConfirm = { ask.complete(true) },
+            onDismiss = { ask.complete(false) }
+        )
+    }
     deleting?.let { target ->
         ConfirmDialog(
             title = "Удалить чат",
@@ -736,10 +879,11 @@ private fun AgentBubble(msg: AgentMsg, session: AgentSession, streaming: Boolean
                     modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { showThink = !showThink }.padding(vertical = 2.dp))
                 if (showThink) Text(msg.reasoning, color = RiftFaint, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp))
             }
+            AgentSteps(msg.steps)
             when {
                 streaming && msg.text.isBlank() -> ThinkingDots()
                 msg.error -> Text(msg.text, color = RiftDnd, fontSize = 15.sp, lineHeight = 21.sp)
-                else -> AgentText(msg.text)
+                else -> AgentMarkdown(msg.text)
             }
         }
     }
@@ -1002,7 +1146,7 @@ private val SPACE_RULES: List<Pair<Regex, String>> = listOf(
     Regex("([a-zA-Zа-яёА-ЯЁ]{2,}[)»”])([a-zA-Zа-яёА-ЯЁ]{2,})") to "$1 $2",
 )
 
-private fun tidySpaces(raw: String): String {
+internal fun tidySpaces(raw: String): String {
     val clean = raw.replace('\u00A0', ' ').replace(Regex("[\u200B\u200C\u200D\uFEFF]"), "")
     // Части в `обратных кавычках` — это код, оставляем как есть.
     return clean.split('`').mapIndexed { i, part -> if (i % 2 == 1) part else fixPlain(part) }.joinToString("`")

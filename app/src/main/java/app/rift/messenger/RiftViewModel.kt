@@ -617,6 +617,19 @@ class RiftViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Мост для Pixi: агент читает и пишет в чаты от имени пользователя (после подтверждения). */
+    internal val pixiBridge: app.rift.messenger.agent.PixiBridge = object : app.rift.messenger.agent.PixiBridge {
+        override fun state() = _state.value
+        override suspend fun openDm(userId: String) = repository.openDm(userId).onSuccess { conv ->
+            if (_state.value.conversations.none { it.id == conv.id }) _state.value = _state.value.copy(conversations = _state.value.conversations + conv)
+        }
+        override suspend fun channels(conversationId: String) = repository.loadServerDetails(conversationId).map { it.channels.channels }
+        override suspend fun send(conversationId: String, channelId: String?, text: String) = repository.send(conversationId, text, channelId).map { }
+        override suspend fun read(conversationId: String, channelId: String?) = repository.loadMessages(conversationId, channelId)
+        override suspend fun searchUsers(query: String) = repository.searchUsers(query)
+        override fun open(conversation: Conversation, channelId: String?) = openConversation(conversation, channelId)
+    }
+
     fun closeConversation() {
         if (_state.value.isRecording) stopVoiceRecording(send = false)
         _state.value = _state.value.copy(
