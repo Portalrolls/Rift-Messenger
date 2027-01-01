@@ -1723,6 +1723,7 @@ private fun MessageRow(
     var reportReason by remember { mutableStateOf("") }
     var editText by remember(message.id) { mutableStateOf(message.body.orEmpty()) }
     val clipboard = LocalClipboardManager.current
+    val uriHandler = LocalUriHandler.current
     val stickerId = Regex("^\\[\\[sticker:(\\d+)]]$").matchEntire(message.body.orEmpty())
         ?.groupValues?.getOrNull(1)?.toIntOrNull()
     val sticker = stickerId?.let { id -> stickers.firstOrNull { it.id == id } }
@@ -1773,7 +1774,7 @@ private fun MessageRow(
             Text("Сообщение удалено", color = RiftMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
         } else if (sticker != null) {
             if (sticker.kind == "lottie") {
-                val composition by rememberLottieComposition(LottieCompositionSpec.Url(sticker.url))
+                val composition by rememberLottieComposition(LottieCompositionSpec.Url(resolveMessengerAssetUrl(sticker.url)))
                 LottieAnimation(
                     composition = composition,
                     iterations = LottieConstants.IterateForever,
@@ -1781,7 +1782,7 @@ private fun MessageRow(
                 )
             } else {
                 AsyncImage(
-                    model = sticker.url,
+                    model = resolveMessengerAssetUrl(sticker.url),
                     contentDescription = sticker.emoji.ifBlank { "Стикер" },
                     modifier = Modifier.padding(top = 6.dp).size(148.dp),
                     contentScale = ContentScale.Fit
@@ -1798,15 +1799,31 @@ private fun MessageRow(
         }
 
         message.attachment?.let { attachment ->
-            Row(
-                Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(10.dp)).background(RiftPanelRaised).padding(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                RiftSvgIcon(R.raw.upstream_add_file, null, 20.dp)
-                Spacer(Modifier.width(9.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(attachment.name ?: "Вложение", color = RiftText, fontSize = 12.sp, maxLines = 1)
-                    Text(attachment.mime ?: "Файл", color = RiftMuted, fontSize = 10.sp)
+            val attachmentUrl = resolveMessengerAssetUrl(attachment.url)
+            Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (attachment.mime?.startsWith("image/") == true && attachmentUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = attachmentUrl,
+                        contentDescription = attachment.name ?: "Изображение",
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { runCatching { uriHandler.openUri(attachmentUrl) } },
+                        contentScale = ContentScale.Fit
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(RiftPanelRaised)
+                        .clickable(enabled = attachmentUrl.isNotBlank()) {
+                            runCatching { uriHandler.openUri(attachmentUrl) }
+                        }.padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RiftSvgIcon(R.raw.upstream_add_file, null, 20.dp)
+                    Spacer(Modifier.width(9.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(attachment.name ?: "Вложение", color = RiftText, fontSize = 12.sp, maxLines = 1)
+                        Text(attachment.mime ?: "Файл", color = RiftMuted, fontSize = 10.sp)
+                    }
                 }
             }
         }
@@ -1833,80 +1850,61 @@ private fun MessageRow(
             }
         }
 
-        Box {
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false },
-                modifier = Modifier.background(RiftPanel)
+        if (menuExpanded) {
+            Column(
+                Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(10.dp))
+                    .background(RiftPanel).padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                DropdownMenuItem(
-                    text = { Text("Ответить", color = RiftText) },
-                    leadingIcon = { RiftSvgIcon(R.raw.upstream_reply, null, 17.dp) },
-                    onClick = { menuExpanded = false; onReply() }
-                )
-                DropdownMenuItem(
-                    text = { Text(if (message.pinned) "Открепить сообщение" else "Закрепить сообщение", color = RiftText) },
-                    leadingIcon = { RiftSvgIcon(R.raw.upstream_pin, null, 17.dp) },
-                    onClick = { menuExpanded = false; onPin(!message.pinned) }
-                )
-                DropdownMenuItem(
-                    text = { Text(if (isFavorite) "Убрать из избранного" else "В избранное", color = RiftText) },
-                    leadingIcon = {
-                        Box(Modifier.size(20.dp).clip(RoundedCornerShape(6.dp)).background(RiftBlue), contentAlignment = Alignment.Center) {
-                            RiftSvgIcon(R.raw.upstream_forward, null, 12.dp)
-                        }
-                    },
-                    onClick = { menuExpanded = false; onFavorite() }
-                )
-                DropdownMenuItem(
-                    text = { Text("Копировать текст", color = RiftText) },
-                    leadingIcon = { RiftSvgIcon(R.raw.upstream_copy, null, 17.dp) },
-                    onClick = {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf("❤️", "👍", "😂", "🔥", "😎", "🎉").forEach { emoji ->
+                        Text(
+                            emoji,
+                            Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                                menuExpanded = false
+                                onReact(emoji)
+                            }.padding(8.dp),
+                            fontSize = 20.sp
+                        )
+                    }
+                    IconButton(onClick = { menuExpanded = false }, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Default.Close, "Закрыть", tint = RiftMuted)
+                    }
+                }
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { menuExpanded = false; onReply() }) { Text("Ответить", color = RiftText) }
+                    TextButton(onClick = { menuExpanded = false; onForward() }) { Text("Переслать", color = RiftText) }
+                    TextButton(onClick = { menuExpanded = false; onPin(!message.pinned) }) {
+                        Text(if (message.pinned) "Открепить" else "Закрепить", color = RiftText)
+                    }
+                    TextButton(onClick = { menuExpanded = false; onFavorite() }) {
+                        Text(if (isFavorite) "Убрать из избранного" else "В избранное", color = RiftText)
+                    }
+                }
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = {
                         menuExpanded = false
                         clipboard.setText(AnnotatedString(message.body.orEmpty()))
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text("Копировать ID сообщения", color = RiftText) },
-                    leadingIcon = { RiftSvgIcon(R.raw.upstream_copyid, null, 17.dp) },
-                    onClick = {
+                    }) { Text("Копировать текст", color = RiftText) }
+                    TextButton(onClick = {
                         menuExpanded = false
                         clipboard.setText(AnnotatedString(message.id))
+                    }) { Text("Копировать ID", color = RiftText) }
+                    if (canDeleteForEveryone && !message.deleted) {
+                        TextButton(onClick = { menuExpanded = false; editDialog = true }) { Text("Изменить", color = RiftText) }
+                        TextButton(onClick = { menuExpanded = false; onDeleteForEveryone() }) { Text("Удалить", color = RiftRed) }
                     }
-                )
-                DropdownMenuItem(
-                    text = { Text("Переслать", color = RiftText) },
-                    leadingIcon = { RiftSvgIcon(R.raw.upstream_forward, null, 17.dp) },
-                    onClick = { menuExpanded = false; onForward() }
-                )
-                if (canDeleteForEveryone && !message.deleted) {
-                    DropdownMenuItem(
-                        text = { Text("Изменить сообщение", color = RiftText) },
-                        leadingIcon = { RiftSvgIcon(R.raw.upstream_edit, null, 17.dp) },
-                        onClick = { menuExpanded = false; editDialog = true }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Удалить сообщение", color = RiftRed) },
-                        leadingIcon = { RiftSvgIcon(R.raw.upstream_delete, null, 17.dp) },
-                        onClick = { menuExpanded = false; onDeleteForEveryone() }
-                    )
                 }
-                DropdownMenuItem(
-                    text = { Text("Удалить у меня", color = RiftRed) },
-                    leadingIcon = { RiftSvgIcon(R.raw.upstream_delete, null, 17.dp) },
-                    onClick = { menuExpanded = false; onDeleteForMe() }
-                )
-                DropdownMenuItem(
-                    text = { Text("Реакция", color = RiftText) },
-                    leadingIcon = { RiftSvgIcon(R.raw.upstream_reaction, null, 17.dp) },
-                    onClick = { menuExpanded = false; onReact("❤️") }
-                )
-                if (!isOwn && !message.deleted) {
-                    DropdownMenuItem(
-                        text = { Text("Сообщить о нарушении", color = RiftRed) },
-                        leadingIcon = { RiftSvgIcon(R.raw.upstream_report, null, 17.dp) },
-                        onClick = { menuExpanded = false; reportDialog = true }
-                    )
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { menuExpanded = false; onDeleteForMe() }) { Text("Удалить у меня", color = RiftRed) }
+                    if (!isOwn && !message.deleted) {
+                        TextButton(onClick = { menuExpanded = false; reportDialog = true }) {
+                            Text("Пожаловаться", color = RiftRed)
+                        }
+                    }
                 }
             }
         }

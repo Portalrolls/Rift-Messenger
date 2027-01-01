@@ -73,7 +73,13 @@ private fun parsePost(p: JSONObject): Post {
     return Post(
         p.text("id"), who?.text("id").orEmpty(),
         who?.let { it.text("username").ifBlank { it.text("name") } } ?: author?.text("name").orEmpty(),
-        who?.text("skinUrl").orEmpty(), p.text("title"), p.text("bodyMd"), p.optLong("createdAt"),
+        who?.let {
+            it.text("avatarUrl").ifBlank { it.text("avatar_url") }
+                .ifBlank { it.text("avatar") }
+                .ifBlank { it.text("iconUrl") }
+                .ifBlank { it.text("skinUrl") }
+                .ifBlank { it.text("skin_url") }
+        }.orEmpty(), p.text("title"), p.text("bodyMd"), p.optLong("createdAt"),
         p.objects("attachments").filter { !it.text("mime").startsWith("video") }.map { absolute(it.text("url")) },
         counts?.keys()?.asSequence()?.sumOf { counts.optInt(it) } ?: 0,
         p.optInt("commentCount")
