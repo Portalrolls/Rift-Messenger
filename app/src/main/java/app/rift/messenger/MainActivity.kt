@@ -108,6 +108,7 @@ import app.rift.messenger.data.ServerRole
 import app.rift.messenger.data.MessengerUser
 import app.rift.messenger.data.MessengerSticker
 import app.rift.messenger.data.Channel
+import app.rift.messenger.data.ChannelCategory
 import coil3.compose.AsyncImage
 import com.airbnb.lottie.LottieComposition
 import com.airbnb.lottie.compose.LottieAnimation
@@ -1371,6 +1372,7 @@ private fun ChatScreen(
     if (showChannels) {
         ChannelPickerDialog(
             channels = state.serverDetails?.channels?.channels.orEmpty(),
+            categories = state.serverDetails?.channels?.categories.orEmpty(),
             selectedChannelId = state.selectedChannelId,
             onSelect = {
                 viewModel.selectChannel(it)
@@ -1381,6 +1383,8 @@ private fun ChatScreen(
                 voicePermission.launch(Manifest.permission.RECORD_AUDIO)
                 showChannels = false
             },
+            onCreateChannel = viewModel::createServerChannel,
+            onCreateCategory = viewModel::createServerCategory,
             onDismiss = { showChannels = false }
         )
     }
@@ -1389,7 +1393,11 @@ private fun ChatScreen(
         MemberListDialog(
             members = state.serverDetails?.conversation?.members.orEmpty(),
             roles = state.serverRoles,
+            moderationBusyUserId = state.moderationBusyUserId,
             onAssignRole = viewModel::assignServerRole,
+            onKickMember = viewModel::kickServerMember,
+            onBanMember = viewModel::banServerMember,
+            onMuteMember = viewModel::muteServerMember,
             onDismiss = { showMembers = false }
         )
     }
@@ -2018,63 +2026,207 @@ private fun ProfileScreen(
 @Composable
 private fun ChannelPickerDialog(
     channels: List<Channel>,
+    categories: List<ChannelCategory>,
     selectedChannelId: String?,
     onSelect: (String) -> Unit,
     onJoinVoice: (String) -> Unit,
+    onCreateChannel: (String, String) -> Unit,
+    onCreateCategory: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val textChannels = channels.filter { it.kind == "text" }.sortedBy { it.position }
     val voiceChannels = channels.filter { it.kind == "voice" }.sortedBy { it.position }
+    var creatingKind by remember { mutableStateOf<String?>(null) }
+    var creatingCategory by remember { mutableStateOf(false) }
+    var newName by remember { mutableStateOf("") }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Каналы", color = RiftText) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyColumn(
+                modifier = Modifier.heightIn(max = 440.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 if (textChannels.isEmpty() && voiceChannels.isEmpty()) {
-                    Text("В этом сообществе пока нет доступных каналов.", color = RiftMuted)
+                    item { Text("В этом сообществе пока нет доступных каналов.", color = RiftMuted) }
                 }
-                textChannels.forEach { channel ->
-                    Surface(
-                        color = if (channel.id == selectedChannelId) Color(0xFF34313A) else RiftPanel,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth().clickable { onSelect(channel.id) }
-                    ) {
-                        Row(Modifier.padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
-                            RiftSvgIcon(R.raw.upstream_topic, null, 16.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text(channel.name, color = RiftText, fontSize = 13.sp)
+
+                val uncategorizedText = textChannels.filter { it.categoryId.isNullOrBlank() }
+                if (uncategorizedText.isNotEmpty()) {
+                    item { Text("ТЕКСТОВЫЕ КАНАЛЫ", color = RiftMuted, fontSize = 9.sp, letterSpacing = 1.sp) }
+                    items(uncategorizedText, key = { it.id }) { channel ->
+                        Surface(
+                            color = if (channel.id == selectedChannelId) Color(0xFF34313A) else RiftPanel,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().clickable { onSelect(channel.id) }
+                        ) {
+                            Row(Modifier.padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
+                                RiftSvgIcon(R.raw.upstream_topic, null, 16.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Text(channel.name, color = RiftText, fontSize = 13.sp)
+                                Spacer(Modifier.weight(1f))
+                                Text(channel.topic.orEmpty(), color = RiftMuted, fontSize = 9.sp, maxLines = 1)
+                            }
                         }
                     }
                 }
-                if (voiceChannels.isNotEmpty()) {
-                    Spacer(Modifier.height(5.dp))
-                    Text("ГОЛОСОВЫЕ КОМНАТЫ", color = RiftMuted, fontSize = 9.sp, letterSpacing = 1.sp)
-                    voiceChannels.forEach { channel ->
-                        Surface(
-                            color = RiftPanel,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth().clickable { onJoinVoice(channel.id) }
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically
+
+                categories.sortedBy { it.position }.forEach { category ->
+                    val categoryText = textChannels.filter { it.categoryId == category.id }
+                    val categoryVoice = voiceChannels.filter { it.categoryId == category.id }
+                    if (categoryText.isNotEmpty() || categoryVoice.isNotEmpty()) {
+                        item {
+                            Text(
+                                category.name.uppercase(),
+                                color = RiftMuted,
+                                fontSize = 9.sp,
+                                letterSpacing = 1.sp,
+                                modifier = Modifier.padding(top = 5.dp)
+                            )
+                        }
+                        items(categoryText, key = { it.id }) { channel ->
+                            Surface(
+                                color = if (channel.id == selectedChannelId) Color(0xFF34313A) else RiftPanel,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth().clickable { onSelect(channel.id) }
                             ) {
-                                RiftSvgIcon(R.raw.upstream_voice_channel, null, 16.dp)
-                                Spacer(Modifier.width(8.dp))
-                                Text(channel.name, color = RiftText, fontSize = 12.sp)
-                                Spacer(Modifier.weight(1f))
-                                Text("Подключиться", color = RiftRed, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                                Row(Modifier.padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    RiftSvgIcon(R.raw.upstream_topic, null, 16.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(channel.name, color = RiftText, fontSize = 13.sp)
+                                }
                             }
                         }
+                        items(categoryVoice, key = { it.id }) { channel ->
+                            VoiceChannelRow(channel = channel, onJoin = onJoinVoice)
+                        }
+                    }
+                }
+
+                val uncategorizedVoice = voiceChannels.filter { it.categoryId.isNullOrBlank() }
+                if (uncategorizedVoice.isNotEmpty()) {
+                    item {
+                        Text("ГОЛОСОВЫЕ КОМНАТЫ", color = RiftMuted, fontSize = 9.sp, letterSpacing = 1.sp)
+                    }
+                    items(uncategorizedVoice, key = { it.id }) { channel ->
+                        VoiceChannelRow(channel = channel, onJoin = onJoinVoice)
                     }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Закрыть", color = RiftRed) }
+            Row(horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+                TextButton(onClick = { newName = ""; creatingKind = "text" }) {
+                    RiftSvgIcon(R.raw.upstream_add_channel, null, 14.dp)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Канал", color = RiftRed, fontSize = 10.sp)
+                }
+                TextButton(onClick = { newName = ""; creatingKind = "voice" }) {
+                    RiftSvgIcon(R.raw.upstream_voice_channel, null, 14.dp)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Голос", color = RiftRed, fontSize = 10.sp)
+                }
+                TextButton(onClick = { newName = ""; creatingCategory = true }) {
+                    RiftSvgIcon(R.raw.upstream_add_category, null, 14.dp)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Категория", color = RiftRed, fontSize = 10.sp)
+                }
+                TextButton(onClick = onDismiss) { Text("Закрыть", color = RiftMuted, fontSize = 10.sp) }
+            }
         },
         containerColor = RiftPanel
     )
+
+    if (creatingKind != null) {
+        AlertDialog(
+            onDismissRequest = { creatingKind = null },
+            title = { Text(if (creatingKind == "voice") "Создать голосовой канал" else "Создать текстовый канал", color = RiftText) },
+            text = {
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it.take(64) },
+                    singleLine = true,
+                    label = { Text("Название канала") },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = RiftText,
+                        unfocusedTextColor = RiftText,
+                        focusedBorderColor = RiftRed,
+                        unfocusedBorderColor = RiftBorder
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = newName.isNotBlank(),
+                    onClick = {
+                        onCreateChannel(newName.trim(), creatingKind!!)
+                        creatingKind = null
+                        newName = ""
+                    }
+                ) { Text("Создать", color = RiftRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { creatingKind = null }) { Text("Отмена", color = RiftMuted) }
+            },
+            containerColor = RiftPanel
+        )
+    }
+
+    if (creatingCategory) {
+        AlertDialog(
+            onDismissRequest = { creatingCategory = false },
+            title = { Text("Создать категорию", color = RiftText) },
+            text = {
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it.take(64) },
+                    singleLine = true,
+                    label = { Text("Название категории") },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = RiftText,
+                        unfocusedTextColor = RiftText,
+                        focusedBorderColor = RiftRed,
+                        unfocusedBorderColor = RiftBorder
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = newName.isNotBlank(),
+                    onClick = {
+                        onCreateCategory(newName.trim())
+                        creatingCategory = false
+                        newName = ""
+                    }
+                ) { Text("Создать", color = RiftRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { creatingCategory = false }) { Text("Отмена", color = RiftMuted) }
+            },
+            containerColor = RiftPanel
+        )
+    }
+}
+
+@Composable
+private fun VoiceChannelRow(channel: Channel, onJoin: (String) -> Unit) {
+    Surface(
+        color = RiftPanel,
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth().clickable { onJoin(channel.id) }
+    ) {
+        Row(
+            Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            RiftSvgIcon(R.raw.upstream_voice_channel, null, 16.dp)
+            Spacer(Modifier.width(8.dp))
+            Text(channel.name, color = RiftText, fontSize = 12.sp)
+            Spacer(Modifier.weight(1f))
+            Text("Подключиться", color = RiftRed, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
 }
 
 @Composable
@@ -2233,9 +2385,17 @@ private fun ServerRolesDialog(
 private fun MemberListDialog(
     members: List<MessengerUser>,
     roles: List<ServerRole>,
+    moderationBusyUserId: String?,
     onAssignRole: (String, String) -> Unit,
+    onKickMember: (String) -> Unit,
+    onBanMember: (String, String) -> Unit,
+    onMuteMember: (String, String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    var pendingMember by remember { mutableStateOf<MessengerUser?>(null) }
+    var pendingAction by remember { mutableStateOf<String?>(null) }
+    var reason by remember { mutableStateOf("") }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Участники · ${members.size}", color = RiftText) },
@@ -2254,8 +2414,11 @@ private fun MemberListDialog(
                                 Text(statusLabel(member.presenceStatus), color = RiftMuted, fontSize = 10.sp)
                             }
                             Box {
-                                IconButton(onClick = { menu = true }, enabled = roles.isNotEmpty() && member.id != null) {
-                                    RiftSvgIcon(R.raw.upstream_more_options, "Назначить роль", 18.dp)
+                                IconButton(
+                                    onClick = { menu = true },
+                                    enabled = member.id != null && moderationBusyUserId != member.id
+                                ) {
+                                    RiftSvgIcon(R.raw.upstream_more_options, "Действия участника", 18.dp)
                                 }
                                 DropdownMenu(
                                     expanded = menu,
@@ -2277,6 +2440,42 @@ private fun MemberListDialog(
                                             }
                                         )
                                     }
+                                    Text(
+                                        "МОДЕРАЦИЯ",
+                                        color = RiftMuted,
+                                        fontSize = 9.sp,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Выгнать с сервера", color = RiftRed, fontSize = 12.sp) },
+                                        leadingIcon = { RiftSvgIcon(R.raw.upstream_delete, null, 16.dp) },
+                                        onClick = {
+                                            pendingMember = member
+                                            pendingAction = "kick"
+                                            reason = ""
+                                            menu = false
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Забанить", color = RiftRed, fontSize = 12.sp) },
+                                        leadingIcon = { RiftSvgIcon(R.raw.upstream_report, null, 16.dp) },
+                                        onClick = {
+                                            pendingMember = member
+                                            pendingAction = "ban"
+                                            reason = ""
+                                            menu = false
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Заглушить на час", color = RiftText, fontSize = 12.sp) },
+                                        leadingIcon = { RiftSvgIcon(R.raw.upstream_turn_off_notifications, null, 16.dp) },
+                                        onClick = {
+                                            pendingMember = member
+                                            pendingAction = "mute"
+                                            reason = ""
+                                            menu = false
+                                        }
+                                    )
                                 }
                             }
                         }
@@ -2289,6 +2488,73 @@ private fun MemberListDialog(
         },
         containerColor = RiftPanel
     )
+
+    if (pendingMember != null && pendingAction != null) {
+        val action = pendingAction
+        val target = pendingMember
+        val isKick = action == "kick"
+        AlertDialog(
+            onDismissRequest = { pendingAction = null; pendingMember = null },
+            title = {
+                Text(
+                    when (action) {
+                        "kick" -> "Выгнать участника?"
+                        "ban" -> "Забанить участника?"
+                        else -> "Заглушить на час?"
+                    },
+                    color = RiftText
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        when (action) {
+                            "kick" -> "Игрок покинет это сообщество. Для возвращения потребуется приглашение."
+                            "ban" -> "Игрок потеряет доступ к сообществу."
+                            else -> "Игрок временно не сможет отправлять сообщения или говорить, если сервер поддерживает это ограничение."
+                        },
+                        color = RiftMuted,
+                        fontSize = 12.sp
+                    )
+                    if (!isKick) {
+                        OutlinedTextField(
+                            value = reason,
+                            onValueChange = { reason = it.take(300) },
+                            minLines = 2,
+                            maxLines = 4,
+                            label = { Text("Причина (необязательно)") },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = RiftText,
+                                unfocusedTextColor = RiftText,
+                                focusedBorderColor = RiftRed,
+                                unfocusedBorderColor = RiftBorder
+                            )
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val userId = target?.id
+                    if (userId != null) {
+                        when (action) {
+                            "kick" -> onKickMember(userId)
+                            "ban" -> onBanMember(userId, reason.trim())
+                            "mute" -> onMuteMember(userId, reason.trim())
+                        }
+                    }
+                    pendingAction = null
+                    pendingMember = null
+                }) {
+                    Text(if (isKick || action == "ban") "Подтвердить" else "Заглушить", color = RiftRed)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingAction = null; pendingMember = null }) { Text("Отмена", color = RiftMuted) }
+            },
+            containerColor = RiftPanel
+        )
+    }
 }
 
 @Composable
