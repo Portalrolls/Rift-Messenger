@@ -223,7 +223,7 @@ object JavaRuntime {
                     when {
                         name.endsWith(".xz") -> extractTarXz(data, dest)
                         name.endsWith(".gz") -> extractTarGz(data, dest)
-                        else -> extractTar(data, dest)
+                        else -> FileInputStream(data).use { extractTar(it, dest) }
                     }
                     data.delete()
                     return

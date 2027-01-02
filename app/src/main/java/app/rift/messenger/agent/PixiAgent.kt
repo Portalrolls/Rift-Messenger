@@ -244,7 +244,7 @@ internal object PixiApi {
     private const val CONTEXT_LIMIT_CHARS = 200_000
     private const val TOOL_PAYLOAD_KEEP = 4_000
 
-    private fun fitContext(messages: JSONArray) {
+    fun fitContext(messages: JSONArray) {
         fun totalChars(): Int {
             var sum = 0
             for (i in 0 until messages.length()) sum += messages.optJSONObject(i)?.optString("content").orEmpty().length
@@ -680,7 +680,7 @@ internal fun PixiAgentScreen(myName: String, onBack: () -> Unit, bridge: PixiBri
             }.getOrElse { return AgentMsg("assistant", it.message ?: "Не удалось получить ответ", error = true, steps = steps) }
             text = r.text; reasoning = r.reasoning
             if (r.calls.isEmpty()) break
-            fitContext(messages)
+            PixiApi.fitContext(messages)
             val calls = JSONArray()
             r.calls.forEach { c ->
                 calls.put(JSONObject().put("id", c.id).put("type", "function")

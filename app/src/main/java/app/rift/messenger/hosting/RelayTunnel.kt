@@ -162,7 +162,7 @@ object RelayTunnel {
                     }
                     if (closed) break
                     val delay = minOf(30_000L, 2000L * (1L shl minOf(attempt, 4)))
-                    try { Thread.sleep(delay) } catch { return@Thread }
+                    try { Thread.sleep(delay) } catch (_: InterruptedException) { return@Thread }
                 }
             }, "rift-relay-control").apply { isDaemon = true }.start()
         }
@@ -204,7 +204,7 @@ object RelayTunnel {
                             writer.write("PING\n")
                             writer.flush()
                         }.onFailure { runCatching { sock.close() } }
-                        try { sleep(20_000) } catch { return }
+                        try { sleep(20_000) } catch (_: InterruptedException) { return }
                     }
                 }
             }

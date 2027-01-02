@@ -81,7 +81,7 @@ internal fun HostingScreen(onBack: () -> Unit, onOpenCatalog: (String) -> Unit) 
 
     val openServer = servers.firstOrNull { it.id == openId }
     if (openServer != null) {
-        ServerPage(manager, openServer, onBack = { close() })
+        ServerPage(manager, openServer, onBack = { close() }, onOpenCatalog = onOpenCatalog)
         return
     }
 
@@ -209,7 +209,7 @@ private fun CreateServerDialog(onCreate: (String, String, String) -> Unit, onDis
 
 /** Страница сервера: шапка + вкладки, как detailShell() в ПК-клиенте. */
 @Composable
-private fun ServerPage(manager: HostingManager, server: HostedServer, onBack: () -> Unit) {
+private fun ServerPage(manager: HostingManager, server: HostedServer, onBack: () -> Unit, onOpenCatalog: (String) -> Unit) {
     val servers by manager.servers.collectAsState()
     val fresh = servers.firstOrNull { it.id == server.id } ?: server
     val runtimeState by manager.runtimes.collectAsState()
@@ -291,7 +291,7 @@ private fun ServerPage(manager: HostingManager, server: HostedServer, onBack: ()
             when (tab) {
                 "console" -> ConsoleTab(manager, fresh)
                 "players" -> PlayersTab(manager, fresh)
-                "plugins" -> AddonsTab(manager, fresh)
+                "plugins" -> AddonsTab(manager, fresh, onOpenCatalog)
                 "files" -> FilesTab(manager, fresh)
                 "settings" -> SettingsTab(manager, fresh, onDeleted = { onBack() })
                 else -> DashboardTab(manager, fresh, rt)
@@ -444,7 +444,7 @@ private fun PlayersTab(manager: HostingManager, server: HostedServer) {
 // ===== Плагины и моды =====
 
 @Composable
-private fun AddonsTab(manager: HostingManager, server: HostedServer) {
+private fun AddonsTab(manager: HostingManager, server: HostedServer, onOpenCatalog: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     var refresh by remember { mutableIntStateOf(0) }
     val rows = remember(refresh) { manager.listAddons(server) }
@@ -510,9 +510,10 @@ private fun FilesTab(manager: HostingManager, server: HostedServer) {
     var viewFile by remember(server.id) { mutableStateOf<String?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
     val rows = remember(rel, refresh) { manager.listFiles(server, rel).getOrDefault(emptyList()) }
+    val importScope = rememberCoroutineScope()
     val importDir = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
-    ) { uri -> uri?.let { manager.importFile(server, rel, it) }; refresh++ }
+    ) { uri -> uri?.let { u -> importScope.launch { manager.importFile(server, rel, u) } }; refresh++ }
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {

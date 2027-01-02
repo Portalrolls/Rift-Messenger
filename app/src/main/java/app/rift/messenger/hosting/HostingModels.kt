@@ -286,7 +286,7 @@ object HostingStore {
     /** server.jar больше 500 КБ — ядро скачано, как coreReady() в ПК-клиенте. */
     fun coreReady(id: String): Boolean {
         val jar = File(serverDir(id), "server.jar")
-        return try { jar.length() > 500_000 } catch { false }
+        return try { jar.length() > 500_000 } catch (_: Exception) { false }
     }
 
     /** Java под версию игры, как javaMajorFor(). */
