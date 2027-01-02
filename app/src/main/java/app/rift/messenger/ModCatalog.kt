@@ -56,6 +56,16 @@ import org.json.JSONObject
 internal val MR_GREEN = Color(0xFF3BA55D)
 internal val CF_ORANGE = Color(0xFFF08A24)
 
+/** Мост хостинга: из «Своих серверов» каталог открывается в режиме установки jar на сервер. */
+object CatalogBridge {
+    /** Тип контента, который нужен серверу: mod или plugin. */
+    var presetType: String? = null
+    /** Приёмник файла: url и имя — хостинг сам положит jar в plugins/mods. */
+    var install: ((url: String, filename: String) -> Unit)? = null
+
+    fun clear() { presetType = null; install = null }
+}
+
 /** Карточка из поиска каталога. */
 internal data class CatalogHit(
     val id: String,
@@ -244,7 +254,7 @@ internal fun ModCatalogScreen(onBack: () -> Unit, onAskAgent: (String) -> Unit) 
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
-    var type by remember { mutableStateOf("all") }
+    var type by remember { mutableStateOf(CatalogBridge.presetType ?: "all") }
     var source by remember { mutableStateOf("mr") } // MR зелёный по умолчанию, как в задании
     var refresh by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
@@ -293,7 +303,7 @@ internal fun ModCatalogScreen(onBack: () -> Unit, onAskAgent: (String) -> Unit) 
         downloadNote = null
         scope.launch {
             val r = CatalogApi.download(context, version)
-            r.onSuccess { downloadNote = "Сохранено: $it" }
+            r.onSuccess { downloadNote = "Сохранено: $it"; CatalogBridge.install?.invoke(version.url, version.fileName) }
             r.onFailure { downloadNote = "Не удалось скачать: ${it.message}" }
             downloading = null
         }
@@ -351,6 +361,14 @@ internal fun ModCatalogScreen(onBack: () -> Unit, onAskAgent: (String) -> Unit) 
             }
         }
         HorizontalDivider(color = RiftBorder)
+
+        if (CatalogBridge.install != null) {
+            Row(Modifier.fillMaxWidth().background(RiftPanel).padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Установка на сервер: выберите файл и нажмите «Скачать»", color = RiftOnline, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1)
+                Text("Отменить", color = RiftMuted, fontSize = 12.sp, modifier = Modifier.clickable { CatalogBridge.clear() }.padding(6.dp))
+            }
+            HorizontalDivider(color = RiftBorder)
+        }
 
         downloadNote?.let { note ->
             Text(note, color = if (note.startsWith("Сохранено")) RiftOnline else RiftDnd, fontSize = 12.sp,

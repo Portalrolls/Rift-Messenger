@@ -42,6 +42,7 @@ internal fun HomeScreen(
     onShowMembers: () -> Unit,
     onOpenAgent: () -> Unit,
     onOpenCatalog: () -> Unit = {},
+    onOpenHosting: () -> Unit = {},
     onOpenNews: () -> Unit = {},
     onOpenSkins: () -> Unit = {},
 ) {
@@ -67,6 +68,7 @@ internal fun HomeScreen(
             onJoin = { joinDialog = true },
             onCreate = { createDialog = true },
             onCatalog = onOpenCatalog,
+            onHosting = onOpenHosting,
             onNews = onOpenNews,
             onSkins = onOpenSkins,
         )
@@ -99,6 +101,7 @@ private fun ServerRail(
     onJoin: () -> Unit,
     onCreate: () -> Unit,
     onCatalog: () -> Unit = {},
+    onHosting: () -> Unit = {},
     onNews: () -> Unit,
     onSkins: () -> Unit = {},
 ) {
@@ -161,6 +164,11 @@ private fun ServerRail(
         RailItem(selected = false, onClick = onCatalog) {
             Box(Modifier.fillMaxSize().background(RiftPanelRaised), contentAlignment = Alignment.Center) {
                 McIcon("tabs/modscatalog.svg", 22.dp, tint = RiftText, description = "Каталог модов")
+            }
+        }
+        RailItem(selected = false, onClick = onHosting) {
+            Box(Modifier.fillMaxSize().background(RiftPanelRaised), contentAlignment = Alignment.Center) {
+                McIcon("tabs/hosting.svg", 22.dp, tint = RiftText, description = "Свои серверы")
             }
         }
         RailItem(selected = false, onClick = onSkins) {
@@ -360,9 +368,30 @@ private fun InvitesPage(state: RiftUiState, viewModel: RiftViewModel, onBack: ()
 @Composable
 private fun WorldsPage(state: RiftUiState, onBack: () -> Unit, onOpenProfile: (String) -> Unit) {
     val hosts = state.friends.map { state.person(it.id) ?: it }.filter { it.activity?.hosting == true || it.activity?.worldShare == true || !it.activity?.server.isNullOrBlank() }
+    // Свои работающие серверы: адрес для захода виден здесь же, как в ПК-клиенте.
+    val hostingManager = app.rift.messenger.hosting.HostingManager.get(androidx.compose.ui.platform.LocalContext.current)
+    val hostedServers by hostingManager.servers.collectAsState()
+    val hostedRuntimes by hostingManager.runtimes.collectAsState()
+    val mine = hostedServers.map { it to hostedRuntimes[it.id] }.filter { (_, rt) -> rt?.status == app.rift.messenger.hosting.RunStatus.RUNNING }
     Column(Modifier.fillMaxSize()) {
         PageHeader("Миры по сети", onBack)
-        if (hosts.isEmpty()) EmptyState("Сейчас никто из друзей не открыл мир", "Когда друг откроет мир по сети в MC-Messenger, он появится здесь.")
+        if (mine.isNotEmpty()) {
+            mine.forEach { (server, rt) ->
+                Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp).clip(RoundedCornerShape(10.dp)).background(RiftPanelSoft)
+                    .border(1.dp, RiftOnline.copy(alpha = 0.4f), RoundedCornerShape(10.dp)).padding(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(RiftOnline)); Spacer(Modifier.width(6.dp))
+                        Text("Мой сервер · ${server.name}", color = RiftText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    val address = rt?.addressText.orEmpty().ifBlank { "${server.publicHost}:${server.publicPort}" }
+                    Text(address.ifBlank { "Адрес выдаётся при запуске" }, color = RiftText, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text("${server.software} ${server.gameVersion} · порт ${server.port}", color = RiftMuted, fontSize = 11.sp)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+        }
+        if (hosts.isEmpty() && mine.isEmpty()) EmptyState("Сейчас никто из друзей не открыл мир", "Когда друг откроет мир по сети в MC-Messenger, он появится здесь.")
         LazyColumn {
             items(hosts, key = { it.id ?: it.shownName }) { u ->
                 val a = u.activity

@@ -238,6 +238,34 @@ internal object PixiApi {
     }
 
     /**
+     * Контекст не должен переполняться в середине цепочки инструментов — как fitContext +
+     * shrinkToolPayloads в ПК-клиенте: старые tool-результаты сжимаем, раннюю историю урезаем.
+     */
+    private const val CONTEXT_LIMIT_CHARS = 200_000
+    private const val TOOL_PAYLOAD_KEEP = 4_000
+
+    private fun fitContext(messages: JSONArray) {
+        fun totalChars(): Int {
+            var sum = 0
+            for (i in 0 until messages.length()) sum += messages.optJSONObject(i)?.optString("content").orEmpty().length
+            return sum
+        }
+        // 1) старые tool-результаты до TOOL_PAYLOAD_KEEP
+        var first = 0
+        while (first < messages.length() - 6) {
+            val m = messages.optJSONObject(first) ?: break
+            if (m.optString("role") == "tool" && m.optString("content").length > TOOL_PAYLOAD_KEEP) {
+                m.put("content", m.optString("content").take(TOOL_PAYLOAD_KEEP) + "…[сжато]")
+            }
+            first += 1
+        }
+        // 2) если всё ещё много — убираем самые старые пары диалога, помечаем сжатие
+        while (totalChars() > CONTEXT_LIMIT_CHARS && messages.length() > 8) {
+            messages.remove(1)
+        }
+    }
+
+    /**
      * Один круг потока. Сервер шлёт в delta накопленный текст целиком (как watchStream в ПК-клиенте),
      * поэтому заменяем, а не дописываем — отсюда раньше были задвоенные слова.
      */
@@ -646,12 +674,13 @@ internal fun PixiAgentScreen(myName: String, onBack: () -> Unit, bridge: PixiBri
         val seen = HashMap<String, Int>()
         var text = ""
         var reasoning = ""
-        for (roundNo in 0 until 10) {
+        for (roundNo in 0 until 20) {
             val r = PixiApi.round(modelId, messages, PixiTools.schemas) { t, rs ->
                 scope.launch { setLive(turn) { it.copy(text = t, reasoning = rs) } }
             }.getOrElse { return AgentMsg("assistant", it.message ?: "Не удалось получить ответ", error = true, steps = steps) }
             text = r.text; reasoning = r.reasoning
             if (r.calls.isEmpty()) break
+            fitContext(messages)
             val calls = JSONArray()
             r.calls.forEach { c ->
                 calls.put(JSONObject().put("id", c.id).put("type", "function")
@@ -706,7 +735,7 @@ internal fun PixiAgentScreen(myName: String, onBack: () -> Unit, bridge: PixiBri
                 val payload = result.toString().let { if (it.length > 14000) it.take(14000) else it }
                 messages.put(JSONObject().put("role", "tool").put("tool_call_id", c.id).put("content", payload))
             }
-            if (roundNo == 9) text = text.ifBlank { "Остановился: слишком много шагов подряд." }
+            if (roundNo == 19) text = text.ifBlank { "Остановился: слишком много шагов подряд." }
         }
         return AgentMsg("assistant", text.ifBlank { if (steps.isNotEmpty()) "Готово." else "Агент не ответил. Попробуйте ещё раз." }, reasoning = reasoning, steps = steps.map { it.copy(running = false) })
     }

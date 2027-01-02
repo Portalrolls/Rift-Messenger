@@ -368,7 +368,8 @@ internal fun MemberActions(u: MessengerUser, state: RiftUiState, viewModel: Rift
         add(SheetAction("Профиль", "newchatV2/showUserOrChatUsers.svg") { u.id?.let(onProfile) })
         if (!isMe) {
             add(SheetAction("Написать", "newchatV2/chat.svg") { viewModel.openDirectMessage(u) })
-            if (!u.isBot) add(SheetAction("Позвонить", "newchatV2/call.svg") { viewModel.openDirectMessage(u) })
+            // Созвон с ботом снова доступен: bot:echo и другие отвечают голосом, как в MC-Messenger.
+            add(SheetAction("Позвонить", "newchatV2/call.svg") { viewModel.openDirectMessage(u) })
             when {
                 incoming -> add(SheetAction("Принять заявку", "newchatV2/friend.svg", dividerBefore = true) { u.id?.let(viewModel::acceptFriendRequest) })
                 outgoing -> add(SheetAction("Отменить заявку", null, dividerBefore = true) { u.id?.let(viewModel::declineFriendRequest) })

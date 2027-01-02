@@ -234,7 +234,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Section { CHATS, NEWS, AGENT, SETTINGS, SKINS, CATALOG }
+private enum class Section { CHATS, NEWS, AGENT, SETTINGS, SKINS, CATALOG, HOSTING }
 
 @Composable
 private fun RiftApp(
@@ -252,6 +252,8 @@ private fun RiftApp(
     var profileCard by remember { mutableStateOf<String?>(null) }
     // Вопрос для Pixi из кнопки «Спросить у Агента» в каталоге модов.
     var agentQuestion by remember { mutableStateOf<String?>(null) }
+    // Тип контента при открытии каталога из хостинга (mod/plugin).
+    var catalogKind by remember { mutableStateOf<String?>(null) }
     val incomingCallPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -379,7 +381,8 @@ private fun RiftApp(
                                                 onOpenProfile = { profileCard = it },
                                                 onShowMembers = { showMembers = true },
                                                 onOpenAgent = { socialTab = SocialTab.PIXI },
-                                                onOpenCatalog = { section = Section.CATALOG },
+                                                onOpenCatalog = { app.rift.messenger.CatalogBridge.clear(); section = Section.CATALOG },
+                                                onOpenHosting = { section = Section.HOSTING },
                                                 onOpenNews = { socialTab = SocialTab.FEED },
                                                 onOpenSkins = { section = Section.SKINS }
                                             )
@@ -398,7 +401,8 @@ private fun RiftApp(
                                             onOpenProfile = { profileCard = it },
                                             onShowMembers = { showMembers = true },
                                             onOpenAgent = { section = Section.AGENT },
-                                            onOpenCatalog = { section = Section.CATALOG },
+                                            onOpenCatalog = { app.rift.messenger.CatalogBridge.clear(); section = Section.CATALOG },
+                                            onOpenHosting = { section = Section.HOSTING },
                                             onOpenNews = { section = Section.NEWS },
                                             onOpenSkins = { section = Section.SKINS }
                                         )
@@ -420,6 +424,15 @@ private fun RiftApp(
                                     ModCatalogScreen(
                                         onBack = { section = Section.CHATS },
                                         onAskAgent = { question -> agentQuestion = question; section = Section.AGENT }
+                                    )
+                                }
+                                Section.HOSTING -> Box(Modifier.fillMaxSize().navigationBarsPadding()) {
+                                    app.rift.messenger.hosting.HostingScreen(
+                                        onBack = { section = Section.CHATS },
+                                        onOpenCatalog = { kind ->
+                                            app.rift.messenger.CatalogBridge.presetType = kind
+                                            section = Section.CATALOG
+                                        }
                                     )
                                 }
                                 Section.SKINS -> Box(Modifier.fillMaxSize().navigationBarsPadding()) {

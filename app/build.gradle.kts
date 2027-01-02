@@ -14,7 +14,10 @@ android {
     defaultConfig {
         applicationId = "app.rift.messenger"
         minSdk = 26
-        targetSdk = 36
+        // 28 как у Termux: только на targetSdk <= 28 Android разрешает запускать
+        // скачанные исполняемые файлы из каталога приложения, без них не поднять
+        // сервер Minecraft прямо на телефоне (SELinux execute_no_trans на data).
+        targetSdk = 28
         versionCode = 2
         versionName = "0.2.0"
 
@@ -59,6 +62,7 @@ android {
     }
 }
 
+
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2025.12.00")
     implementation(composeBom)
@@ -92,6 +96,9 @@ dependencies {
     implementation("com.airbnb.android:lottie-compose:6.7.1")
 
     implementation("androidx.security:security-crypto:1.1.0")
+
+    // Распаковка OpenJDK для хостинга: сборки Termux идут .deb (ar + tar.xz), Pojav — tar.xz.
+    implementation("org.tukaani:xz:1.9")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
