@@ -60,6 +60,12 @@ android {
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
+
+    lint {
+        // targetSdk 28 — осознанное решение (запуск java-сервера на устройстве,
+        // как у Termux и Pojav). Приложение распространяется через GitHub, а не Google Play.
+        disable += "ExpiredTargetSdkVersion"
+    }
 }
 
 
